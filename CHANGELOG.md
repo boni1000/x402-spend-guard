@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-10
 
 ### Fixed
 - **`scripts/setup_agent.sh` failed on public API endpoints.** It sent each step right after the
