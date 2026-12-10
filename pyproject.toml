@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "x402-spend-guard"
-version = "0.1.1"
+version = "0.1.2"
 description = "Spending limits, human approval and two-way audit for AI agents that pay with x402, enforced by an Antelope smart contract"
 readme = "README.md"
 license = { text = "MIT" }
