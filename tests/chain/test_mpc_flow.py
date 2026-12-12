@@ -76,7 +76,7 @@ def chain():
         except ChainError as e:
             assert "already registered" in str(e)
     push("setevmnet", [NETWORK, USDC, TOKEN_NAME, "2"], ADMIN)
-    push("setmpc", ["", SIG_TTL, ATTESTER], ADMIN)
+    push("setmpc", ["", 0, SIG_TTL, ATTESTER], ADMIN)
     push("setpayer", ["agent1", PAYER.address], ADMIN)
     return {"vendor": vendor_id(NETWORK, VENDOR), "mainnet_vendor": vendor_id("eip155:1", VENDOR)}
 
@@ -124,6 +124,8 @@ def test_requestsig_builds_what_an_evm_wallet_signs(chain):
     s = rows("sigreqs", lower=req_id)[0]
     assert (s["network"], s["payer"], s["pay_to"], s["value"]) == (NETWORK, PAYER.address.lower(), VENDOR, 10_000)
     assert (s["digest"], s["valid_before"]) == (res["digest"], res["valid_before"])
+    # Room for the MPC answer is paid now (by the agent), so the callback changes no RAM.
+    assert (s["mpc_status"], s["signature"]) == (0, "00" * 65)
     assert payreq(req_id)["status"] == SIGNED
 
 
@@ -182,7 +184,7 @@ def test_requestsig_refusals(chain, fresh_agent):
 
 
 def test_configuration_checks(chain):
-    assert "agent cannot be the attester" in refused("setmpc", ["", SIG_TTL, "agent1"], ADMIN)
+    assert "agent cannot be the attester" in refused("setmpc", ["", 0, SIG_TTL, "agent1"], ADMIN)
     assert "not an EVM network" in refused("setevmnet", ["base-sepolia", USDC, "USDC", "2"], ADMIN)
     assert "invalid EVM address" in refused("setpayer", ["agent1", "0x1234"], ADMIN)
     assert "authority" in refused("setpayer", ["agent1", PAYER.address], "agent1").lower()

@@ -7,20 +7,25 @@
 #   CONTRACT_DIR=~/agentgov-build ./devchain.sh start      # fresh chain + agentgov deployed
 #   ./devchain.sh stop
 #
-# CONTRACT_DIR holds agentgov.wasm/.abi and, optionally, mockmpc.wasm/.abi (tests/chain/mockmpc),
-# which is deployed as the stand-in MPC contract on account mpc1.
+# CONTRACT_DIR holds agentgov.wasm/.abi and, optionally, mpcsigner.wasm/.abi: Alcor's mpc.signer,
+# copied from the Alcor testnet with fetch_mpc_signer.py and deployed on account mpcsigner
+# (committee_node.py sets it up and answers its requests).
 #
 # Everything lives in $DEVCHAIN_DIR (default ~/agentgov-devchain): its own data, nodeos on
-# 127.0.0.1:18888 (p2p 19876, no peers) and its own keosd on 127.0.0.1:18900. It uses the
+# 127.0.0.1:18888 (p2p 19876, no peers) and its own keosd on 127.0.0.1:18900; DEVCHAIN_HTTP_PORT,
+# DEVCHAIN_WALLET_PORT and DEVCHAIN_P2P_PORT run a second chain beside the first. It uses the
 # well-known development key, so it must never be connected to another network. Processes are
 # stopped by their pid files only, never by name, so other nodeos on the host are left alone.
 set -euo pipefail
 DIR="${DEVCHAIN_DIR:-$HOME/agentgov-devchain}"
-URL=http://127.0.0.1:18888
-WALLET=http://127.0.0.1:18900
+HTTP_PORT="${DEVCHAIN_HTTP_PORT:-18888}"
+WALLET_PORT="${DEVCHAIN_WALLET_PORT:-18900}"
+P2P_PORT="${DEVCHAIN_P2P_PORT:-19876}"
+URL=http://127.0.0.1:$HTTP_PORT
+WALLET=http://127.0.0.1:$WALLET_PORT
 PUB=EOS6MRyAjQq8ud7hVNYcfnVPJqcVpscN5So8BhtHuGYqET5GDW5CV
 PRIV=5KQwrPbwdL6PhXujxW37FSSQZ1JiwsST4cqQzDeyXtP79zkvFD3
-ACCOUNTS="agentgov admin1 agent1 agent2 approver1 attester1 mpc1"
+ACCOUNTS="agentgov admin1 agent1 agent2 approver1 attester1 mpcsigner mpcnode1"
 
 stop() {
   for p in nodeos keosd; do
@@ -43,14 +48,14 @@ start() {
   mkdir -p "$DIR" && touch "$DIR/.agentgov-devchain"
 
   nohup "$SPRING_BIN/keosd" --data-dir "$DIR/keosd" --wallet-dir "$DIR/wallet" \
-    --http-server-address 127.0.0.1:18900 --unix-socket-path "$DIR/keosd.sock" \
+    --http-server-address 127.0.0.1:$WALLET_PORT --unix-socket-path "$DIR/keosd.sock" \
     --http-validate-host false >"$DIR/keosd.log" 2>&1 &
   echo $! >"$DIR/keosd.pid"
   nohup "$SPRING_BIN/nodeos" --data-dir "$DIR/data" --config-dir "$DIR/config" -e -p eosio \
     --signature-provider "$PUB=KEY:$PRIV" \
     --plugin eosio::chain_api_plugin --plugin eosio::producer_api_plugin \
-    --http-server-address 127.0.0.1:18888 --http-validate-host false \
-    --p2p-listen-endpoint 127.0.0.1:19876 --contracts-console \
+    --http-server-address 127.0.0.1:$HTTP_PORT --http-validate-host false \
+    --p2p-listen-endpoint 127.0.0.1:$P2P_PORT --contracts-console \
     --max-transaction-time 1000 --abi-serializer-max-time-ms 1000 >"$DIR/nodeos.log" 2>&1 &
   echo $! >"$DIR/nodeos.pid"
   wait_http "$URL/v1/chain/get_info"
@@ -78,8 +83,8 @@ for f in json.load(sys.stdin):
   sleep 1
   $cl set contract agentgov "$CONTRACT_DIR" agentgov.wasm agentgov.abi -p agentgov@active >/dev/null
   $cl set account permission agentgov active --add-code -p agentgov@active >/dev/null   # inline sign
-  if [ -f "$CONTRACT_DIR/mockmpc.wasm" ]; then
-    $cl set contract mpc1 "$CONTRACT_DIR" mockmpc.wasm mockmpc.abi -p mpc1@active >/dev/null
+  if [ -f "$CONTRACT_DIR/mpcsigner.wasm" ]; then
+    $cl set contract mpcsigner "$CONTRACT_DIR" mpcsigner.wasm mpcsigner.abi -p mpcsigner@active >/dev/null
   fi
   echo "dev chain ready at $URL (wallet $WALLET); accounts: $ACCOUNTS"
 }

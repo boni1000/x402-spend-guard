@@ -9,10 +9,24 @@
   contract to sign it; the gateway only checks the result and sends it to the vendor. A signed
   request keeps its budget: only a separate attester can release it, after its `validBefore`.
   The auditor's new check C compares every signed authorization with USDC's `authorizationState`.
-  Built against a mock of the interface Alcor announced for its MPC network
-  (`tests/chain/mockmpc`), and tested on a throwaway Spring dev chain (`tests/chain`, skipped in
-  CI) and, for the signature, by the x402.org facilitator on Base Sepolia. Existing deployments
-  are unaffected: the new settings live in new tables. See SECURITY.md before using it.
+  Existing deployments are unaffected: the new settings live in new tables. See SECURITY.md
+  before using it.
+- **The MPC contract is Alcor's `mpc.signer`** (eosrio antelope-rust `contracts/mpc-signer`,
+  v0.1.0), live on the Alcor testnet, instead of the mock of its announced interface.
+  `requestsig` calls `sign(agentgov, domain, path = agent, digest, agentgov, mpcsigned)` inline;
+  once the block is final the committee answers, `mpc.signer` checks the signature against
+  `root + tweak*G` and calls agentgov's new `mpcsigned`, which keeps it in `sigreqs` only for
+  agentgov's own requests and only if it recovers to the agent's payer address (otherwise it is
+  marked `MPC_WRONG_KEY` and never used). The gateway reads it there and converts it to the EVM
+  form. `setmpc` takes the domain id. `python -m spend_guard.mpc_address` prints the payer
+  address to register with `setpayer`. Cost per signature on a dev chain: about 350 bytes of
+  RAM for agentgov (the `mpc.signer` request) and 538 for the agent (its `sigreqs` row, with
+  room for the answer, so the answer adds none).
+  Tested against three real answers of Alcor's committee (`tests/test_mpc_kdf.py`) and end to end
+  on a throwaway Spring dev chain running the exact `mpc.signer` code of the Alcor testnet
+  (fetched and hash-checked by `tests/chain/fetch_mpc_signer.py`) with a stand-in committee
+  (`tests/chain/committee_node.py`; `tests/chain` is skipped in CI). `devchain.sh` takes other
+  ports, to run a second dev chain.
 
 ## 0.1.2 — 2026-12-10
 

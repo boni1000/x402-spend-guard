@@ -35,9 +35,17 @@ Whatever can make that network sign for agentgov controls everything those addre
   `agentgov@eosio.code` plus a multi-signature authority, never a single key, and keep `owner` under a
   multi-signature authority too. Upgrading the contract code is the same power, so the same multi-signature applies.
 - **The MPC network.** A threshold of its operators acting together can sign anything for any payer
-  address. Their independence is what protects the funds. On Alcor's testnet all nodes are run by
-  Alcor (5 nodes, threshold 3); independent operators are planned for mainnet. Keep only a float in
-  the payer addresses.
+  address. Their independence is what protects the funds. On Alcor's testnet (12 Dec 2026)
+  `mpc.signer` lists four committee members, `mpc.alcor`, `mpc.eosrio1`, `mpc.eosrio2` and
+  `mpc.eosusa`, and domain 0 has threshold 3. Keep only a float in the payer addresses.
+- **The payer addresses can move.** Each is derived from `mpc.signer`'s chain id, a versioned prefix
+  ("antelope-mpc v0.1.0 …"), the agentgov account and the agent's name. A new prefix or a new chain id
+  (a testnet relaunch) gives every agent a new address; move the funds first, then run
+  `spend_guard.mpc_address` and `setpayer` again.
+- **The callback.** `mpcsigned` has no authorization: `mpc.signer` sends it inline. agentgov accepts it
+  only when the sender is the configured MPC contract and the request was made by agentgov itself,
+  because anyone can open an `mpc.signer` request that names agentgov as callback with one of its
+  public digests. A delivered signature is used only if it recovers to the agent's payer address.
 - **The attester** (`setmpc`) is the only account that can release the budget of a signed request,
   and only after its `validBefore` has passed. One that lies about an executed authorization lets the
   agent spend that amount again on the same day. Use an account that is not an agent and not run on
@@ -48,8 +56,9 @@ Whatever can make that network sign for agentgov controls everything those addre
   already counts it as spent. Keep `sig_ttl_sec` short (about 120 s; the facilitator needs at least
   6 s left, and signing takes a few seconds).
 
-MPC mode is tested against a mock of Alcor's announced interface (`tests/chain/mockmpc`), not yet
-against their network, whose interface is not final.
+MPC mode is tested against three real answers of Alcor's committee and on a dev chain running the
+exact `mpc.signer` code of the Alcor testnet with a stand-in committee, not yet through Alcor's
+committee. `mpc.signer` is v0.1.0 and may still change.
 
 See [docs/threat-model.md](docs/threat-model.md) for the full analysis.
 

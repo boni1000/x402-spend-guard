@@ -3,12 +3,13 @@ it. Simulated chain, signer and vendor (no network). The MPC network is stood in
 import time
 from types import SimpleNamespace
 
+import pytest
 from eth_account import Account
 from eth_utils import keccak
 from x402.http import decode_payment_signature_header, encode_payment_signature_header
 from x402.schemas import PaymentRequired
 
-from spend_guard.mpc import TableSignatures
+from spend_guard.mpc import AgentgovSignatures
 from spend_guard.payments import MpcPayer, authorization_digest
 from spend_guard.spring import name_to_u64
 from test_gateway import NET, USDC, VENDOR, FakeBase, FakeChain, make_gateway, req
@@ -179,27 +180,38 @@ async def test_reconciler_waits_for_valid_before_then_settles_or_leaves_it_to_th
             assert phase == "signed_unused" and "fail" not in actions(chain)
 
 
-class SignaturesTable:
+class SigreqsTable:
+    """agentgov's sigreqs table as the gateway's chain reader sees it."""
     def __init__(self, rows):
         self.rows, self.calls = rows, []
 
     def table(self, name, lower=None, upper=None, index=None, key_type=None, limit=100):
-        self.calls.append((name, index, key_type))
-        return [r for r in self.rows if r["payload"] >= lower][:limit]
+        self.calls.append((name, lower, upper))
+        return [r for r in self.rows if int(lower) <= int(r["id"]) <= int(upper)][:limit]
 
 
-async def test_table_signatures_finds_the_signature_by_its_payload():
-    digest = "ab" * 32
-    table = SignaturesTable([{"id": 7, "payload": digest, "r": "11" * 32, "s": "22" * 32, "v": 28}])
-    sig = await TableSignatures(table).wait(3, digest, timeout=1)
-    assert sig == "0x" + "11" * 32 + "22" * 32 + "1c"
-    assert table.calls[0] == ("signatures", 2, "sha256")
+def sigreq_row(status, digest="ab" * 32, sig=None):
+    return {"id": 3, "digest": digest, "mpc_status": status, "mpc_id": 9,
+            "signature": sig or ("1f" + "11" * 32 + "22" * 32)}
 
 
-async def test_table_signatures_ignores_a_neighbouring_payload_and_times_out():
-    table = SignaturesTable([{"id": 7, "payload": "ac" * 32, "r": "11" * 32, "s": "22" * 32, "v": 27}])
-    try:
-        await TableSignatures(table, poll=0.05).wait(3, "ab" * 32, timeout=0.2)
-    except TimeoutError:
-        return
-    raise AssertionError("expected TimeoutError")
+async def test_agentgov_signatures_returns_the_delivered_signature_in_evm_form():
+    table = SigreqsTable([sigreq_row(1)])
+    sig = await AgentgovSignatures(table).wait(3, "ab" * 32, timeout=1)
+    assert sig == "0x" + "11" * 32 + "22" * 32 + "1b"      # header 31 = compressed, recid 0 -> v 27
+    assert table.calls[0] == ("sigreqs", "3", "3")
+
+
+async def test_agentgov_signatures_refuses_a_signature_from_another_key():
+    with pytest.raises(RuntimeError, match="not from the payer address"):
+        await AgentgovSignatures(SigreqsTable([sigreq_row(2)])).wait(3, "ab" * 32, timeout=1)
+
+
+async def test_agentgov_signatures_refuses_a_row_for_another_digest():
+    with pytest.raises(RuntimeError, match="another digest"):
+        await AgentgovSignatures(SigreqsTable([sigreq_row(1, digest="ac" * 32)])).wait(3, "ab" * 32, timeout=1)
+
+
+async def test_agentgov_signatures_waits_for_the_answer_and_times_out():
+    with pytest.raises(TimeoutError):
+        await AgentgovSignatures(SigreqsTable([sigreq_row(0)]), poll=0.05).wait(3, "ab" * 32, timeout=0.2)

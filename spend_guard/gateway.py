@@ -24,7 +24,7 @@ import time
 from dataclasses import dataclass
 
 from .journal import Journal
-from .mpc import TableSignatures
+from .mpc import AgentgovSignatures
 from .payments import BaseVerifier, MpcPayer, PaymentNotSent, X402Payer, same_requirement
 from .spring import Spring
 
@@ -95,7 +95,8 @@ class Gateway:
                 mpc = (self.spring.table("mpccfg", limit=1) or [{}])[0].get("mpc")
                 if not mpc:
                     raise ValueError("PAYER_MODE=mpc, but agentgov has no MPC contract set (setmpc)")
-                signatures = TableSignatures(Spring(cfg.chain_url, mpc))
+                # mpc.signer delivers the signature to agentgov::mpcsigned, which keeps it in sigreqs.
+                signatures = AgentgovSignatures(self.spring)
             self.payer = MpcPayer(self.spring, cfg.agent, cfg.permission, cfg.network, signatures)
         else:
             self.payer = X402Payer(cfg.payer_key, cfg.network)
