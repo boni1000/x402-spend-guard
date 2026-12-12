@@ -38,10 +38,11 @@ Whatever can make that network sign for agentgov controls everything those addre
   address. Their independence is what protects the funds. On Alcor's testnet (12 Dec 2026)
   `mpc.signer` lists four committee members, `mpc.alcor`, `mpc.eosrio1`, `mpc.eosrio2` and
   `mpc.eosusa`, and domain 0 has threshold 3. Keep only a float in the payer addresses.
-- **The payer addresses can move.** Each is derived from `mpc.signer`'s chain id, a versioned prefix
-  ("antelope-mpc v0.1.0 …"), the agentgov account and the agent's name. A new prefix or a new chain id
-  (a testnet relaunch) gives every agent a new address; move the funds first, then run
-  `spend_guard.mpc_address` and `setpayer` again.
+- **The payer addresses can move.** Each is derived from `mpc.signer`'s chain id, the domain's root
+  key, a versioned prefix ("antelope-mpc v0.1.0 …"), the agentgov account and the agent's name. eosrio
+  keeps the prefix and the contract interface stable for v0.1.0, but a testnet relaunch brings a new
+  chain id and a new committee root key, and so a new address for every agent. Move the funds first,
+  then run `spend_guard.mpc_address` (it reads both from the chain) and `setpayer` again.
 - **The callback.** `mpcsigned` has no authorization: `mpc.signer` sends it inline. agentgov accepts it
   only when the sender is the configured MPC contract and the request was made by agentgov itself,
   because anyone can open an `mpc.signer` request that names agentgov as callback with one of its

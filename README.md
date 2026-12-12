@@ -208,7 +208,9 @@ account; see SECURITY.md. It works with Alcor's `mpc.signer` (eosrio antelope-ru
 `contracts/mpc-signer`, v0.1.0). The key derivation and the signature form are checked against
 three answers of Alcor's committee, and the whole path runs on a dev chain with the exact
 `mpc.signer` code of the Alcor testnet and a stand-in committee. It has not yet signed through
-Alcor's committee.
+Alcor's committee. The interface and the derivation prefix are stable for v0.1.0, but a relaunch of
+the Alcor testnet changes the chain id and the committee's root key, and with them every payer
+address (see SECURITY.md).
 
 ## Lessons learned
 
