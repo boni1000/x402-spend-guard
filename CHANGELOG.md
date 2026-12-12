@@ -19,9 +19,10 @@
   agentgov's own requests and only if it recovers to the agent's payer address (otherwise it is
   marked `MPC_WRONG_KEY` and never used). The gateway reads it there and converts it to the EVM
   form. `setmpc` takes the domain id. `python -m spend_guard.mpc_address` prints the payer
-  address to register with `setpayer`. Cost per signature on a dev chain: about 350 bytes of
-  RAM for agentgov (the `mpc.signer` request) and 538 for the agent (its `sigreqs` row, with
-  room for the answer, so the answer adds none).
+  address to register with `setpayer`. Cost per signature on a dev chain: 538 bytes of RAM for
+  the agent (its `sigreqs` row, with room for the answer, so the answer adds none). The
+  `mpc.signer` request (about 350 bytes, billed to agentgov) is freed again by `mpcsigned` with
+  `cancelreq` once the answer is kept, so agentgov pays nothing per signature.
   Tested against three real answers of Alcor's committee (`tests/test_mpc_kdf.py`) and end to end
   on a throwaway Spring dev chain running the exact `mpc.signer` code of the Alcor testnet
   (fetched and hash-checked by `tests/chain/fetch_mpc_signer.py`) with a stand-in committee
@@ -37,9 +38,12 @@
   `validBefore` + 120 s.
 - **An agent could become the attester.** `setmpc` refused an agent as attester, but `regagent`
   did not refuse the attester as an agent. Both directions are checked now.
-- **Agents could use up agentgov's RAM.** Every signature leaves a row in `mpc.signer`, paid by
-  agentgov and never freed, and only amounts were limited. `requestsig` now allows 100 signature
-  requests per agent and budget day (new table `sigcount`, one row per agent, paid by the agent).
+- **Agents could use up agentgov's RAM.** Every signature request leaves a row of about 350 bytes
+  in `mpc.signer`, billed to agentgov, and agentgov never freed it; only amounts were limited.
+  `mpcsigned` now frees each answered request with `mpc.signer`'s `cancelreq` right after keeping
+  the signature, so the RAM comes back. `requestsig` also allows at most 100 signature requests
+  per agent and budget day (new table `sigcount`, one row per agent, paid by the agent), which
+  bounds the rows still waiting for an answer.
 - **`mpcsigned` could block the committee.** When the MPC settings changed while a request was
   pending, the callback failed and with it the committee's `respond`. It now ignores callbacks of a
   contract that is not (or no longer) the MPC contract. A top-level call is still refused.

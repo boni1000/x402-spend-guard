@@ -10,6 +10,7 @@ also checked by the x402.org facilitator (no money moves; the stand-in payer hol
 """
 import asyncio
 import contextlib
+import json
 import os
 import random
 import threading
@@ -81,6 +82,10 @@ def requirement(amount):
     return PaymentRequired(x402_version=2, accepts=[acc], resource=ResourceInfo(url="https://example.com/x")), acc
 
 
+def ram(account):
+    return json.loads(cleos("get", "account", account, "-j"))["ram_usage"]
+
+
 def sigreq(setup, req_id):
     return setup["gov"].table("sigreqs", lower=req_id, upper=req_id)[0]
 
@@ -100,6 +105,7 @@ def test_keyless_payment_signed_through_mpc_signer(setup):
     payer = MpcPayer(gov, agent, "active", NET, AgentgovSignatures(gov), timeout=30)
     assert payer.address.lower() == address
     pr, acc = requirement(10_000)
+    agentgov_ram = ram("agentgov")
     t0 = time.monotonic()
     with committee_answering(setup["node"]):
         payload = asyncio.run(payer._signed_payload(pr, acc, req_id))   # checks the signature against the payer
@@ -108,10 +114,11 @@ def test_keyless_payment_signed_through_mpc_signer(setup):
     assert (auth["from"].lower(), auth["to"], auth["value"]) == (address, VENDOR, "10000")
 
     s = sigreq(setup, req_id)
-    assert s["mpc_status"] == MPC_SIGNED
-    q = DevClient(MPC).table("requests", lower=s["mpc_id"], upper=s["mpc_id"], limit=1)[0]
-    assert (q["caller"], q["path"], q["payload_hash"], int(q["status"])) == ("agentgov", agent, s["digest"], 1)
-    assert (q["callback_contract"], q["callback_action"], q["signature"]) == ("agentgov", "mpcsigned", s["signature"])
+    assert s["mpc_status"] == MPC_SIGNED and int(s["mpc_id"]) > 0
+    # mpcsigned kept the signature and freed mpc.signer's request row (cancelreq), so agentgov paid
+    # nothing for this signature: the agent pays its sigreqs and sigcount rows.
+    assert DevClient(MPC).table("requests", lower=s["mpc_id"], upper=s["mpc_id"], limit=1) == []
+    assert ram("agentgov") == agentgov_ram
     print(f"\nrequestsig -> mpc.signer -> committee -> respond -> mpcsigned -> payload: {took:.1f} s")
 
     if os.environ.get("AGENTGOV_FACILITATOR"):
