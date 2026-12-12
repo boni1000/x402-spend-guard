@@ -4,18 +4,34 @@
 // payment, and fail() if the payment did not happen. Admin registers agents, policies and
 // vendors; the policy's approver decides on payments above the approval threshold.
 // Amounts are integers in micro-USDC (6 decimals), the same units x402 uses.
+//
+// MPC signing (optional): instead of paying from a wallet on the gateway, the gateway calls
+// requestsig(), and the contract builds the EIP-3009 authorization itself and has it signed for
+// the agent's MPC-derived address. The gateway then holds no payer key at all.
+// The MPC contract is Alcor's mpc.signer (eosrio antelope-rust contracts/mpc-signer v0.1.0): it gets
+// sign(...) inline from requestsig() and delivers the committee's signature to mpcsigned().
 #include <eosio/crypto.hpp>
+#include <eosio/crypto_ext.hpp>
 #include <eosio/eosio.hpp>
 #include <eosio/singleton.hpp>
 #include <eosio/system.hpp>
+
+#include "eip3009.hpp"
 
 using namespace eosio;
 
 namespace {
    enum req_status : uint8_t {
-      AUTHORIZED = 1, PENDING = 2, APPROVED = 3, REJECTED = 4, SETTLED = 5, FAILED = 6, EXPIRED = 7
+      AUTHORIZED = 1, PENDING = 2, APPROVED = 3, REJECTED = 4, SETTLED = 5, FAILED = 6, EXPIRED = 7,
+      SIGNED = 8   // an MPC signature was requested: it is a payment from then on
    };
    enum agent_status : uint8_t { REVOKED = 0, ACTIVE = 1 };
+   // Delivery of an MPC signature (sigreqs.mpc_status).
+   enum mpc_status : uint8_t {
+      MPC_REQUESTED = 0,   // sign() sent, no answer yet
+      MPC_SIGNED    = 1,   // delivered, and it recovers to the agent's payer address
+      MPC_WRONG_KEY = 2    // delivered, but from another key: the payer address is set wrong
+   };
 
    std::string lower(std::string s) {
       for (auto& c : s) if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
@@ -29,11 +45,38 @@ namespace {
       return (uint128_t(agent.value) << 64) | nonce;
    }
    time_point_sec now() { return time_point_sec(current_time_point()); }
+
+   eip3009::bytes32 chain_keccak(const uint8_t* p, size_t n) {
+      return eosio::keccak(reinterpret_cast<const char*>(p), n).extract_as_byte_array();
+   }
+   eip3009::address evm_address(const std::string& s) {
+      eip3009::address a{};
+      check(eip3009::parse_address(s, a), "invalid EVM address");
+      return a;
+   }
+   // CAIP-2 "eip155:<chain id>", the form x402 uses for EVM networks.
+   uint64_t evm_chain_id(const std::string& network) {
+      check(network.size() > 7 && network.rfind("eip155:", 0) == 0, "not an EVM network (eip155:<chain id>)");
+      uint64_t id = 0;
+      for (size_t i = 7; i < network.size(); ++i) {
+         const char c = network[i];
+         check(c >= '0' && c <= '9' && id <= (UINT64_MAX - 9) / 10, "invalid chain id");
+         id = id * 10 + (c - '0');
+      }
+      return id;
+   }
 }
 
 struct auth_result {
    uint64_t id;
    uint8_t  status;
+};
+
+struct sig_request {
+   uint64_t    id;
+   checksum256 digest;
+   checksum256 nonce;
+   uint64_t    valid_before;
 };
 
 struct budget_info {
@@ -70,6 +113,9 @@ public:
       check(is_account(agent), "agent account does not exist");
       check(is_account(owner), "owner account does not exist");
       check(label.size() <= 64, "label too long");
+      // setmpc refuses an agent as attester; this is the other direction.
+      mpccfg_t mpc(get_self(), get_self().value);
+      check(!mpc.exists() || mpc.get().attester != agent, "the attester cannot be an agent");
       agents_t agents(get_self(), get_self().value);
       auto it = agents.find(agent.value);
       if (it == agents.end()) {
@@ -238,7 +284,8 @@ public:
       payreqs_t reqs(get_self(), get_self().value);
       const auto& r = reqs.get(id, "unknown request");
       check(r.agent == agent, "not your request");
-      check(r.status == AUTHORIZED || r.status == APPROVED, "request is not authorized for payment");
+      check(r.status == AUTHORIZED || r.status == APPROVED || r.status == SIGNED,
+            "request is not authorized for payment");
       check(!ext_txid.empty() && ext_txid.size() <= 100, "invalid transaction id");
       vendors_t vendors(get_self(), get_self().value);
       check(lower(ext_network) == vendors.get(r.vendor_id).network, "network does not match vendor");
@@ -272,6 +319,174 @@ public:
       check(now() >= r.expires, "not expired yet");
       release(r);
       reqs.modify(r, same_payer, [&](auto& x) { x.status = EXPIRED; x.updated = now(); });
+   }
+
+   // ---------------------------------------------------------------- MPC signing
+
+   // mpc: the MPC signing contract, mpc.signer (empty: not connected yet, nothing gets signed).
+   // domain_id: its secp256k1 signing domain (0 on Alcor).
+   // sig_ttl_sec: how long a signed authorization is valid (its validBefore).
+   // attester: the only account that may release the budget of a signature that was never used;
+   // empty: never released. It must not be an agent, or a gateway could spend past its limits.
+   [[eosio::action]]
+   void setmpc(name mpc, uint64_t domain_id, uint32_t sig_ttl_sec, name attester) {
+      const auto cfg = get_cfg();
+      require_auth(cfg.admin);
+      check(mpc == name() || is_account(mpc), "mpc account does not exist");
+      check(attester == name() || is_account(attester), "attester account does not exist");
+      agents_t agents(get_self(), get_self().value);
+      check(attester == name() || agents.find(attester.value) == agents.end(), "an agent cannot be the attester");
+      check(sig_ttl_sec >= 10 && sig_ttl_sec <= 3600, "sig_ttl_sec must be between 10 and 3600");
+      mpccfg_t(get_self(), get_self().value).set(mpc_config{mpc, sig_ttl_sec, attester, domain_id}, cfg.admin);
+   }
+
+   // The token's EIP-712 domain on an EVM network, e.g. ("eip155:84532", <USDC>, "USDC", "2").
+   // The name differs per network (USDC on Base is "USD Coin"), so it is always configured.
+   [[eosio::action]]
+   void setevmnet(std::string network, std::string token, std::string token_name, std::string token_version) {
+      const auto cfg = get_cfg();
+      require_auth(cfg.admin);
+      network = lower(network);
+      const uint64_t chain_id = evm_chain_id(network);
+      evm_address(token);
+      check(!token_name.empty() && token_name.size() <= 64, "invalid token name");
+      check(!token_version.empty() && token_version.size() <= 16, "invalid token version");
+      evmnets_t nets(get_self(), get_self().value);
+      auto set = [&](auto& r) {
+         r.chain_id = chain_id; r.network = network; r.token = lower(token);
+         r.token_name = token_name; r.token_version = token_version;
+      };
+      auto it = nets.find(chain_id);
+      if (it == nets.end()) nets.emplace(cfg.admin, set);
+      else nets.modify(it, cfg.admin, set);
+   }
+
+   // The EVM address the MPC network derives for (this contract, path = agent name); compute it with
+   // `python -m spend_guard.mpc_address`. A wrong address cannot pay anything: mpcsigned() marks the
+   // signature MPC_WRONG_KEY, and USDC would refuse the authorization anyway.
+   [[eosio::action]]
+   void setpayer(name agent, std::string address) {
+      const auto cfg = get_cfg();
+      require_auth(cfg.admin);
+      agents_t agents(get_self(), get_self().value);
+      check(agents.find(agent.value) != agents.end(), "agent not registered");
+      evm_address(address);
+      payers_t payers(get_self(), get_self().value);
+      auto set = [&](auto& r) { r.agent = agent; r.address = lower(address); };
+      auto it = payers.find(agent.value);
+      if (it == payers.end()) payers.emplace(cfg.admin, set);
+      else payers.modify(it, cfg.admin, set);
+   }
+
+   // Builds the EIP-3009 authorization of an authorized request (payer, whitelisted vendor, amount,
+   // validBefore, nonce: all from the contract's own tables) and asks for its signature. The
+   // signature is a payment that anyone can submit, so from here the request can only be settled,
+   // or released by the attester once validBefore has passed; fail and expire no longer apply.
+   [[eosio::action]]
+   sig_request requestsig(name agent, uint64_t id) {
+      require_auth(agent);
+      const auto mc = get_mpccfg();
+      // Without an MPC contract nothing would be signed, yet the request would turn SIGNED and keep
+      // its budget for good (fail/expire no longer apply). So refuse before changing anything.
+      check(mc.mpc != name(), "MPC signing is not connected (setmpc)");
+      payreqs_t reqs(get_self(), get_self().value);
+      const auto& r = reqs.get(id, "unknown request");
+      check(r.agent == agent, "not your request");
+      check(r.status == AUTHORIZED || r.status == APPROVED, "request is not authorized for payment");
+      check(now() < r.expires, "request has expired");
+      agents_t agents(get_self(), get_self().value);
+      check(agents.get(agent.value).status == ACTIVE, "agent is revoked");
+      vendors_t vendors(get_self(), get_self().value);
+      const auto& v = vendors.get(r.vendor_id);
+      check(v.active, "vendor is not whitelisted");
+      evmnets_t nets(get_self(), get_self().value);
+      const auto& net = nets.get(evm_chain_id(v.network), "network not configured for signing");
+      payers_t payers(get_self(), get_self().value);
+      const auto& p = payers.get(agent.value, "agent has no payer address");
+      count_signature(agent);
+
+      const uint64_t valid_before = uint64_t(now().sec_since_epoch()) + mc.sig_ttl_sec;
+      const auto nonce = eip3009::request_nonce(get_self().value, id, chain_keccak);
+      const eip3009::domain d{net.token_name, net.token_version, net.chain_id, evm_address(net.token)};
+      // validAfter 0: valid at once, whatever the clock difference between the two chains.
+      const eip3009::authorization a{evm_address(p.address), evm_address(v.pay_to), r.amount, 0, valid_before, nonce};
+      const checksum256 digest(eip3009::digest(d, a, chain_keccak));
+
+      sigreqs_t sigs(get_self(), get_self().value);
+      sigs.emplace(agent, [&](auto& s) {
+         s.id = id; s.network = v.network; s.payer = p.address; s.pay_to = v.pay_to; s.value = r.amount;
+         s.valid_before = valid_before; s.nonce = checksum256(nonce); s.digest = digest; s.requested = now();
+         // Room for the answer now, paid by the agent, so mpcsigned() changes no RAM.
+         s.mpc_status = MPC_REQUESTED; s.mpc_id = 0; s.signature.assign(65, 0);
+      });
+      reqs.modify(r, same_payer, [&](auto& x) { x.status = SIGNED; x.updated = now(); });
+      // The MPC committee signs once this transaction is final, with the key of (this contract,
+      // path = agent), and mpc.signer calls mpcsigned() with the result (Mode 1). mpc.signer bills
+      // its request row (~350 bytes) to this contract and keeps it, which is why count_signature()
+      // caps the signatures per agent and day. agentgov@active needs eosio.code.
+      action(permission_level{get_self(), "active"_n}, mc.mpc, "sign"_n,
+             std::make_tuple(get_self(), mc.domain_id, agent.to_string(), digest, get_self(), "mpcsigned"_n)).send();
+      return sig_request{id, digest, checksum256(nonce), valid_before};
+   }
+
+   // mpc.signer's Mode 1 callback, sent inline from its respond() after it has checked the signature
+   // against root_pubkey + tweak*G. It carries no authorization; the sender is checked instead.
+   // Anyone can open an mpc.signer request that names this contract as callback, with one of our
+   // (public) digests, so only requests this contract made itself are taken. The signature is kept
+   // only if it recovers to the payer address of the request. Nothing here fails on a bad answer:
+   // that would block the committee's respond(); the row records it instead.
+   [[eosio::action]]
+   void mpcsigned(uint64_t request_id, name caller, checksum256 payload_hash,
+                  std::vector<char> derived_pubkey, std::vector<char> signature) {
+      check(get_sender() != name(), "only the MPC contract delivers signatures");   // never a top-level call
+      // A callback from a contract that is not (or no longer) our MPC contract, e.g. after setmpc
+      // changed it while requests were pending, is ignored rather than refused: refusing would make
+      // that contract's respond() fail.
+      mpccfg_t mpc(get_self(), get_self().value);
+      if (!mpc.exists()) return;
+      const auto mc = mpc.get();
+      if (mc.mpc == name() || get_sender() != mc.mpc) return;
+      if (caller != get_self() || signature.size() != 65) return;
+      sigreqs_t sigs(get_self(), get_self().value);
+      auto byd = sigs.get_index<"bydigest"_n>();
+      auto it = byd.find(payload_hash);
+      if (it == byd.end() || it->digest != payload_hash || it->mpc_status != MPC_REQUESTED) return;
+
+      const auto digest = payload_hash.extract_as_byte_array();
+      char pub[65];
+      const bool recovered = k1_recover(signature.data(), 65, reinterpret_cast<const char*>(digest.data()), 32,
+                                        pub, 65) == 0 && uint8_t(pub[0]) == 0x04;
+      bool payer = false;
+      if (recovered) {
+         const auto h = chain_keccak(reinterpret_cast<const uint8_t*>(pub + 1), 64);
+         eip3009::address from{};
+         std::memcpy(from.data(), h.data() + 12, 20);
+         payer = from == evm_address(it->payer);
+      }
+      sigs.modify(sigs.find(it->id), same_payer, [&](auto& s) {
+         s.mpc_id = request_id;
+         s.mpc_status = payer ? MPC_SIGNED : MPC_WRONG_KEY;
+         s.signature = signature;   // 65 bytes, as pre-allocated: no RAM change
+      });
+   }
+
+   // The attester reports that a signed authorization was never used: its validBefore has passed and
+   // USDC's authorizationState(payer, nonce) is false, so it can no longer pay. Releases its budget.
+   [[eosio::action]]
+   void sigunused(name attester, uint64_t id) {
+      require_auth(attester);
+      const auto mc = get_mpccfg();
+      check(mc.attester != name() && attester == mc.attester, "not the attester");
+      payreqs_t reqs(get_self(), get_self().value);
+      const auto& r = reqs.get(id, "unknown request");
+      check(r.status == SIGNED, "request is not signed");
+      sigreqs_t sigs(get_self(), get_self().value);
+      // USDC checks validBefore against Base's block time, which can trail this chain's clock; the
+      // margin makes sure the authorization can no longer be executed when its budget is released.
+      check(uint64_t(now().sec_since_epoch()) > sigs.get(id).valid_before + release_margin_sec,
+            "authorization may still be executed: wait until validBefore + 120 s");
+      release(r);
+      reqs.modify(r, same_payer, [&](auto& x) { x.status = FAILED; x.updated = now(); });
    }
 
    // Audit attestation: any account may publish the result of an independent audit of the
@@ -309,6 +524,28 @@ public:
    }
 
 private:
+   // A signed authorization's budget is released no earlier than this after its validBefore.
+   static constexpr uint64_t release_margin_sec = 120;
+   // MPC signatures one agent may request per budget day. Each leaves a row in mpc.signer, paid by
+   // this contract and never freed, so the amount limits alone would not bound its RAM use.
+   static constexpr uint32_t max_sigs_per_day = 100;
+
+   // Counts the agent's signature requests of the current budget day; refuses past the cap.
+   void count_signature(name agent) {
+      const uint32_t day = today(get_cfg());
+      sigcount_t counts(get_self(), get_self().value);
+      auto c = counts.find(agent.value);
+      if (c == counts.end()) {
+         counts.emplace(agent, [&](auto& x) { x.agent = agent; x.day = day; x.count = 1; });
+         return;
+      }
+      check(c->day != day || c->count < max_sigs_per_day, "daily limit of MPC signature requests reached");
+      counts.modify(c, same_payer, [&](auto& x) {
+         if (x.day != day) { x.day = day; x.count = 0; }
+         ++x.count;
+      });
+   }
+
    struct [[eosio::table("config")]] config {
       name     admin;
       uint32_t day_sec;
@@ -388,6 +625,61 @@ private:
       indexed_by<"bystatus"_n, const_mem_fun<payreq_row, uint64_t, &payreq_row::by_status>>,
       indexed_by<"bytx"_n, const_mem_fun<payreq_row, checksum256, &payreq_row::by_tx>>>;
 
+   struct [[eosio::table("mpccfg")]] mpc_config {
+      name     mpc;
+      uint32_t sig_ttl_sec;
+      name     attester;
+      uint64_t domain_id;
+   };
+   using mpccfg_t = singleton<"mpccfg"_n, mpc_config>;
+
+   // MPC signature requests per agent in its current budget day (one row per agent, paid by it).
+   struct [[eosio::table]] sigcount_row {
+      name     agent;
+      uint32_t day;
+      uint32_t count;
+      uint64_t primary_key() const { return agent.value; }
+   };
+   using sigcount_t = multi_index<"sigcount"_n, sigcount_row>;
+
+   // EVM networks agentgov can sign for, by chain id.
+   struct [[eosio::table]] evmnet_row {
+      uint64_t    chain_id;
+      std::string network;
+      std::string token;
+      std::string token_name;
+      std::string token_version;
+      uint64_t primary_key() const { return chain_id; }
+   };
+   using evmnets_t = multi_index<"evmnets"_n, evmnet_row>;
+
+   struct [[eosio::table]] payer_row {
+      name        agent;
+      std::string address;
+      uint64_t primary_key() const { return agent.value; }
+   };
+   using payers_t = multi_index<"payers"_n, payer_row>;
+
+   // The exact authorization signed for a request (same id as in payreqs; validAfter is 0).
+   struct [[eosio::table]] sigreq_row {
+      uint64_t       id;
+      std::string    network;
+      std::string    payer;
+      std::string    pay_to;
+      uint64_t       value;
+      uint64_t       valid_before;
+      checksum256    nonce;
+      checksum256    digest;
+      time_point_sec requested;
+      uint8_t        mpc_status;   // MPC_REQUESTED / MPC_SIGNED / MPC_WRONG_KEY
+      uint64_t       mpc_id;       // mpc.signer's request id, once answered
+      std::vector<char> signature; // 65-byte compact secp256k1 signature (header, r, s); zeros until answered
+      uint64_t primary_key() const { return id; }
+      checksum256 by_digest() const { return digest; }
+   };
+   using sigreqs_t = multi_index<"sigreqs"_n, sigreq_row,
+      indexed_by<"bydigest"_n, const_mem_fun<sigreq_row, checksum256, &sigreq_row::by_digest>>>;
+
    struct [[eosio::table]] audit_row {
       uint64_t       id;
       name           auditor;
@@ -406,6 +698,11 @@ private:
    config get_cfg() {
       config_t c(get_self(), get_self().value);
       check(c.exists(), "contract not initialised");
+      return c.get();
+   }
+   mpc_config get_mpccfg() {
+      mpccfg_t c(get_self(), get_self().value);
+      check(c.exists(), "MPC signing not configured");
       return c.get();
    }
    static uint32_t today(const config& cfg) {

@@ -91,7 +91,11 @@ class Spring:
             trace = doc["processed"]["action_traces"][0]
             return {"ok": True, "trx_id": doc["transaction_id"], "block_num": doc["processed"]["block_num"],
                     "return": trace.get("return_value_data")}
-        return {"ok": False, "error": self._error_text(doc, p.stderr)}
+        # refused: the node answered with an error (it evaluated the transaction and did not include
+        # it). Otherwise (no answer, a timeout) the transaction may still have landed.
+        refused = (bool(doc and doc.get("processed", {}).get("except"))
+                   or bool(re.search(r"Error 3\d{6}", p.stderr or "")))
+        return {"ok": False, "error": self._error_text(doc, p.stderr), "refused": refused}
 
     @staticmethod
     def _error_text(doc, stderr):

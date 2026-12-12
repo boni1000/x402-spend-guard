@@ -1,0 +1,37 @@
+{
+ "_source": "Alcor testnet (chain a23b0ec4\u2026), contract mpc.signer, code sha256 0c37998a0d03208ddea30921b5c5e85b5d21ca0291dcea6882ed215f1b053e7a; tables config, domains (id 0) and requests 3-5 (domain 0, answered on chain by the committee), read 2026-12-12 through our own Spring node",
+ "chain_id": "a23b0ec475262075fa3b99a38614e243c00275f777fce93e2d70a4f8d367e3fb",
+ "domain0_root_pubkey": "0226ea6f1abf1492f1a6dee7013cf0fbb642e257187048d8550afdc47e299d974e",
+ "requests": [
+  {
+   "request_id": 3,
+   "caller": "mpc.alcor",
+   "path": "sepolia/0",
+   "payload_hash": "567effe8b04d585fd8f6fabf13295e96ae2c57635f6ca467ef361eacd04fcd0d",
+   "tweak": "a00bc6d8e5d9496d61907068741d4822b021db7fccefabe00415383b1ed98617",
+   "derived_pubkey": "038066a0f46fd4d1c3151b95fabb5ee7cc4e616d7736c2729dad040062c2a2ce55",
+   "signature": "1f6857c5518fb01475689edd62407935af4b4250f859d23b172b3a74deb3d9eb7540338840a6a42c3ccd45a7c38b3b35cc193a90d68231d0e2cd9d2ea6a3413f99",
+   "responder": "mpc.alcor"
+  },
+  {
+   "request_id": 4,
+   "caller": "mpc.alcor",
+   "path": "sepolia/0",
+   "payload_hash": "219929734dedfc173b524fe0694270016a130c25f62bbc762223520a61141086",
+   "tweak": "a00bc6d8e5d9496d61907068741d4822b021db7fccefabe00415383b1ed98617",
+   "derived_pubkey": "038066a0f46fd4d1c3151b95fabb5ee7cc4e616d7736c2729dad040062c2a2ce55",
+   "signature": "1fead271cabc7654e39760dd9076a00e8883a8c4b70fc1d899c9abf4eaef6914990596371373e8ed622071b7fd8cc89525063d8337f0b97f64c9e768fa18f6021e",
+   "responder": "mpc.eosrio2"
+  },
+  {
+   "request_id": 5,
+   "caller": "mpc.alcor",
+   "path": "sepolia/0",
+   "payload_hash": "9f8a88ee2c9650f4c4d7d0d69a1080ac8a1cecf9607c9326236ab3f9145783b7",
+   "tweak": "a00bc6d8e5d9496d61907068741d4822b021db7fccefabe00415383b1ed98617",
+   "derived_pubkey": "038066a0f46fd4d1c3151b95fabb5ee7cc4e616d7736c2729dad040062c2a2ce55",
+   "signature": "201ecb66abfce05acc45f9d0eef02b7247e87863dcd4c9233efcf17403312633b32d36203ed849cd2f44ac71d5041ba694a71c7107a087099e61898b9c6039c2b0",
+   "responder": "mpc.eosrio1"
+  }
+ ]
+}

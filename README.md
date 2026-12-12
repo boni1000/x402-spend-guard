@@ -188,6 +188,10 @@ after the approval is final, so approvals take effect much sooner here.
 | `settle`, `fail` | agent's `gw` key | record the public payment / release the budget |
 | `expire` | anyone (gateway) | close requests whose validity has passed |
 | `getbudget` | read-only | limits and remaining budget |
+| `setmpc`, `setevmnet`, `setpayer` | admin | MPC mode: signing contract (Alcor's `mpc.signer`) and its secp256k1 domain, signature validity and attester; token domain per EVM network; each agent's MPC payer address (`python -m spend_guard.mpc_address agentgov <agent>`) |
+| `requestsig` | agent's `gw` key | MPC mode: build the EIP-3009 authorization of an authorized request and have `mpc.signer` sign it (at most 100 per agent and day; refused until `setmpc` sets an MPC contract) |
+| `mpcsigned` | `mpc.signer` only (inline callback) | MPC mode: receive the committee's signature; kept only for agentgov's own requests and only if it recovers to the payer address |
+| `sigunused` | attester | MPC mode: release the budget of a signed authorization that expired unused (from `validBefore` + 120 s, for Base's clock) |
 | `logaudit` | any account | publish an audit attestation signed with its own key |
 
 ## Security
@@ -196,6 +200,17 @@ Read [SECURITY.md](SECURITY.md) and [docs/threat-model.md](docs/threat-model.md)
 contract bounds what the gateway's chain key can authorize, but the gateway machine also holds the
 payer wallet — a compromised gateway can pay around the contract. The auditor's reverse check detects
 this afterwards; it does not prevent it. Keep only a small float in the payer wallet.
+
+**MPC mode** (`PAYER_MODE=mpc`, experimental) removes the payer key from the gateway: the contract
+builds each payment authorization and an MPC network signs it, so the limits become the only way a
+payment can be signed. It moves the trust to the MPC operators and to whoever controls the agentgov
+account; see SECURITY.md. It works with Alcor's `mpc.signer` (eosrio antelope-rust
+`contracts/mpc-signer`, v0.1.0). The key derivation and the signature form are checked against
+three answers of Alcor's committee, and the whole path runs on a dev chain with the exact
+`mpc.signer` code of the Alcor testnet and a stand-in committee. It has not yet signed through
+Alcor's committee. The interface and the derivation prefix are stable for v0.1.0, but a relaunch of
+the Alcor testnet changes the chain id and the committee's root key, and with them every payer
+address (see SECURITY.md).
 
 ## Lessons learned
 
