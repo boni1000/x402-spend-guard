@@ -29,6 +29,13 @@
   (`tests/chain/committee_node.py`; `tests/chain` is skipped in CI). `devchain.sh` takes other
   ports, to run a second dev chain.
 
+### Added
+- **The example vendor can run its own facilitator** (`FACILITATOR_KEY_FILE`, in-process, with the x402
+  package's `x402Facilitator` and `FacilitatorWeb3Signer`), or use another one (`FACILITATOR_URL`). On
+  12 Dec 2026 the public x402.org testnet facilitator's gas wallet ran dry, so a correctly signed
+  payment was refused with `invalid_exact_evm_transaction_failed`. The facilitator's own `verify`
+  accepted it, and its `settle` failed with "gas required exceeds allowance".
+
 ### Fixed (independent code review of the MPC mode, before any release)
 - **A signed request could keep its budget for good.** `requestsig` turned a request SIGNED even
   with no MPC contract set, so nothing was signed and nothing could release it. It now refuses

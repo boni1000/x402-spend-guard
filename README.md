@@ -160,6 +160,14 @@ after the approval is final, so approvals take effect much sooner here.
    python examples/agent_ollama.py run --agent agent1 \
      --task "Buy the summary at http://localhost:8601/v1/summary?topic=soil (0.01 USDC) and tell me the key point."
    ```
+   The vendor settles payments through a facilitator, which submits the USDC transfer and pays its gas.
+   By default that is the public x402.org testnet facilitator. Its gas wallet sometimes runs dry, and the
+   transfer then fails with `invalid_exact_evm_transaction_failed`. The vendor can run its own facilitator
+   instead, in the same process, from a Base Sepolia wallet holding a little ETH (no USDC):
+   ```bash
+   FACILITATOR_KEY_FILE=~/facilitator.key VENDOR_ADDRESS=0xVendorAddress python examples/vendor.py &
+   ```
+   `FACILITATOR_URL=<url>` selects another HTTP facilitator.
 7. **Use it from any MCP client**, e.g.:
    ```json
    { "mcpServers": { "spend-guard": {
