@@ -30,6 +30,7 @@ SECRET = b"stand-in-mpc-committee/v1/not-a-secret"
 class StandInCommittee:
     def __init__(self, contract=MPC, member=MEMBER, secret=SECRET):
         self.chain = DevClient(contract)
+        self._low = 0   # every request below this id is answered (or not ours to answer)
         self.contract, self.member = contract, member
         self.root_priv = int.from_bytes(keccak(secret), "big") % kdf.N
         self.root_pub = kdf.compress(kdf._mul(self.root_priv, kdf.G))
@@ -70,12 +71,29 @@ class StandInCommittee:
         return self.chain.push("respond", [self.member, q["request_id"], derived.hex(),
                                            self.sign(child, q["payload_hash"]).hex()], self.member)
 
+    def _pending(self, page=500):
+        """Pending requests (status 0), paging through the requests table from the lowest id that
+        may still be pending, so that a long-lived chain with thousands of answered rows still works."""
+        rows, lower = [], self._low
+        while True:
+            got = self.chain.table("requests", lower=lower, limit=page)
+            rows += got
+            if len(got) < page:
+                break
+            lower = int(got[-1]["request_id"]) + 1
+        pending = [q for q in rows if int(q["status"]) == 0]
+        if pending:
+            self._low = int(pending[0]["request_id"])
+        elif rows:
+            self._low = int(rows[-1]["request_id"]) + 1
+        return pending
+
     def step(self):
         """Answers every pending request whose block is irreversible, once. Returns the ids answered."""
         lib = self.chain.info()["last_irreversible_block_num"]
         answered = []
-        for q in self.chain.table("requests", limit=1000):
-            if int(q["status"]) != 0 or int(q["created_block"]) > lib:
+        for q in self._pending():
+            if int(q["created_block"]) > lib:
                 continue
             if self.answer(q)["ok"]:
                 answered.append(int(q["request_id"]))

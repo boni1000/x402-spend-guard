@@ -44,14 +44,19 @@ Whatever can make that network sign for agentgov controls everything those addre
   chain id and a new committee root key, and so a new address for every agent. Move the funds first,
   then run `spend_guard.mpc_address` (it reads both from the chain) and `setpayer` again.
 - **The callback.** `mpcsigned` has no authorization: `mpc.signer` sends it inline. agentgov accepts it
-  only when the sender is the configured MPC contract and the request was made by agentgov itself,
+  only when the sender is the configured MPC contract (a callback from another contract, e.g. the
+  previous one after `setmpc`, is ignored, so that contract's `respond` is never blocked) and the request was made by agentgov itself,
   because anyone can open an `mpc.signer` request that names agentgov as callback with one of its
   public digests. A delivered signature is used only if it recovers to the agent's payer address.
 - **The attester** (`setmpc`) is the only account that can release the budget of a signed request,
-  and only after its `validBefore` has passed. One that lies about an executed authorization lets the
+  and only 120 s after its `validBefore` (USDC checks it against Base's block time, which can trail
+  Alcor's clock). It can never be an agent: `setmpc` and `regagent` both refuse that. One that lies about an executed authorization lets the
   agent spend that amount again on the same day. Use an account that is not an agent and not run on
   the gateway machine. The auditor (check C) compares every release with USDC's
   `authorizationState` and reports such a lie; it detects it, it does not prevent it.
+- **RAM.** Each signature leaves a row of about 350 bytes in `mpc.signer`, billed to agentgov.
+  `mpc.signer` v0.1.0 has no way to free answered rows. `requestsig` therefore allows 100
+  signatures per agent and budget day. That limits the rate, not the total: watch agentgov's RAM.
 - **Signatures are public** once the MPC network answers. Anyone can submit one to USDC before its
   `validBefore`, but it pays only the whitelisted vendor and only the authorized amount. The budget
   already counts it as spent. Keep `sig_ttl_sec` short (about 120 s; the facilitator needs at least

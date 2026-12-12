@@ -42,7 +42,7 @@ class MpcChain(FakeChain):
         self.pushes.append((action, data))
         r = self.reqs[data[1]]
         if r["status"] not in (1, 3):
-            return {"ok": False, "error": "request is not authorized for payment"}
+            return {"ok": False, "error": "request is not authorized for payment", "refused": True}
         nonce = keccak(b"x402-spend-guard/eip3009-nonce/v1" + name_to_u64("agentgov").to_bytes(8, "big")
                        + r["id"].to_bytes(8, "big"))
         valid_before = int(time.time()) + 120

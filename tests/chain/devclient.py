@@ -7,6 +7,7 @@ DevClient has the methods of spend_guard.spring.Spring that the gateway uses, so
 run against the dev chain unchanged.
 """
 import json
+import re
 import os
 import shlex
 import subprocess
@@ -66,7 +67,7 @@ class DevClient:
             out = json.loads(cleos("push", "action", self.contract, action, json.dumps(data),
                                    "-p", f"{actor}@{permission}", "-j"))
         except ChainError as e:
-            return {"ok": False, "error": str(e)}
+            return {"ok": False, "error": str(e), "refused": bool(re.search(r"Error 3\d{6}", str(e)))}
         p = out["processed"]
         return {"ok": True, "trx_id": out["transaction_id"], "block_num": p["block_num"],
                 "return": p["action_traces"][0].get("return_value_data"), "traces": p["action_traces"]}

@@ -1,5 +1,5 @@
 """Auditor check C: MPC-signed authorizations against USDC's authorizationState (simulated USDC)."""
-from spend_guard.auditor import FAILED, SETTLED, SIGNED, check_signed
+from spend_guard.auditor import FAILED, SETTLE_GRACE_SEC, SETTLED, SIGNED, check_signed
 
 PAYER = "0x00000000000000000000000000000000000000c3"
 NOW = 1_800_000_000
@@ -42,8 +42,13 @@ def test_attester_released_an_unused_authorization():
 
 
 def test_executed_but_never_recorded_is_a_problem():
-    problems, _ = case(SIGNED, used=True)
+    problems, _ = case(SIGNED, used=True, valid_before=NOW - SETTLE_GRACE_SEC - 1)
     assert len(problems) == 1 and "never recorded" in problems[0]
+
+
+def test_executed_and_just_expired_is_a_pending_settle():
+    problems, notes = case(SIGNED, used=True, valid_before=NOW - 60)
+    assert problems == [] and "settle is pending" in notes[0]
 
 
 def test_expired_unused_waits_for_the_attester():

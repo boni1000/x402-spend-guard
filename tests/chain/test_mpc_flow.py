@@ -24,6 +24,10 @@ NETWORK, USDC, TOKEN_NAME = "eip155:84532", "0x036CbD53842c5426634e7929541eC2318
 VENDOR = "0x1111111111111111111111111111111111111111"
 PAYER = Account.from_key(keccak(b"agentgov devchain payer"))   # stands in for the MPC-derived key
 SIG_TTL = 10
+RELEASE_MARGIN = 120   # agentgov's release_margin_sec
+# requestsig needs an MPC contract. An account without code takes the inline sign() and does
+# nothing with it, which is all these tests need: they check what agentgov builds and records.
+SINK = "mpcnode1"
 DEV_KEY = "EOS6MRyAjQq8ud7hVNYcfnVPJqcVpscN5So8BhtHuGYqET5GDW5CV"   # devchain.sh's well-known key
 AUTHORIZED, PENDING, APPROVED, SETTLED, FAILED, SIGNED = 1, 2, 3, 5, 6, 8
 
@@ -76,7 +80,7 @@ def chain():
         except ChainError as e:
             assert "already registered" in str(e)
     push("setevmnet", [NETWORK, USDC, TOKEN_NAME, "2"], ADMIN)
-    push("setmpc", ["", 0, SIG_TTL, ATTESTER], ADMIN)
+    push("setmpc", [SINK, 0, SIG_TTL, ATTESTER], ADMIN)
     push("setpayer", ["agent1", PAYER.address], ADMIN)
     return {"vendor": vendor_id(NETWORK, VENDOR), "mainnet_vendor": vendor_id("eip155:1", VENDOR)}
 
@@ -138,8 +142,11 @@ def test_signed_request_keeps_its_budget_until_the_attester_reports_it_unused(ch
     assert "cannot expire" in refused("expire", [req_id], "agent1")
     assert "not authorized for payment" in refused("requestsig", ["agent1", req_id], "agent1")
     assert "not the attester" in refused("sigunused", ["agent1", req_id], "agent1")
-    assert "still valid" in refused("sigunused", [ATTESTER, req_id], ATTESTER)
+    assert "may still be executed" in refused("sigunused", [ATTESTER, req_id], ATTESTER)
     time.sleep(max(0, res["valid_before"] - time.time()) + 2)
+    # Past validBefore, but within the margin for Base's clock: still refused.
+    assert "may still be executed" in refused("sigunused", [ATTESTER, req_id], ATTESTER)
+    time.sleep(max(0, res["valid_before"] + RELEASE_MARGIN - time.time()) + 2)
     push("sigunused", [ATTESTER, req_id], ATTESTER)
     assert payreq(req_id)["status"] == FAILED
     assert committed("agent1") == before
@@ -181,10 +188,24 @@ def test_requestsig_refusals(chain, fresh_agent):
     other, _ = authorize(agent, 1_000, chain["mainnet_vendor"])
     assert "network not configured" in refused("requestsig", [agent, other], agent)
     push("requestsig", [agent, req_id], agent)
+    count = [r for r in rows("sigcount") if r["agent"] == agent]
+    assert len(count) == 1 and count[0]["count"] == 1   # refused requests are not counted
+
+
+def test_requestsig_needs_an_mpc_contract(chain):
+    req_id, _ = authorize("agent1", 2_000, chain["vendor"])
+    push("setmpc", ["", 0, SIG_TTL, ATTESTER], ADMIN)
+    try:
+        assert "MPC signing is not connected" in refused("requestsig", ["agent1", req_id], "agent1")
+    finally:
+        push("setmpc", [SINK, 0, SIG_TTL, ATTESTER], ADMIN)
+    assert payreq(req_id)["status"] == AUTHORIZED   # nothing changed: it can still fail or expire
+    push("fail", ["agent1", req_id, "test"], "agent1")
 
 
 def test_configuration_checks(chain):
     assert "agent cannot be the attester" in refused("setmpc", ["", 0, SIG_TTL, "agent1"], ADMIN)
+    assert "attester cannot be an agent" in refused("regagent", [ATTESTER, ADMIN, "00" * 32, "x"], ADMIN)
     assert "not an EVM network" in refused("setevmnet", ["base-sepolia", USDC, "USDC", "2"], ADMIN)
     assert "invalid EVM address" in refused("setpayer", ["agent1", "0x1234"], ADMIN)
     assert "authority" in refused("setpayer", ["agent1", PAYER.address], "agent1").lower()

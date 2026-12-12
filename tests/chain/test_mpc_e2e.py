@@ -109,7 +109,7 @@ def test_keyless_payment_signed_through_mpc_signer(setup):
 
     s = sigreq(setup, req_id)
     assert s["mpc_status"] == MPC_SIGNED
-    q = next(q for q in DevClient(MPC).table("requests", limit=1000) if int(q["request_id"]) == int(s["mpc_id"]))
+    q = DevClient(MPC).table("requests", lower=s["mpc_id"], upper=s["mpc_id"], limit=1)[0]
     assert (q["caller"], q["path"], q["payload_hash"], int(q["status"])) == ("agentgov", agent, s["digest"], 1)
     assert (q["callback_contract"], q["callback_action"], q["signature"]) == ("agentgov", "mpcsigned", s["signature"])
     print(f"\nrequestsig -> mpc.signer -> committee -> respond -> mpcsigned -> payload: {took:.1f} s")
@@ -147,10 +147,29 @@ def test_a_foreign_request_with_our_digest_cannot_spoil_ours(setup):
     assert res["ok"], res
     foreign = int(res["return"]["request_id"])
     answer_until(node, lambda: sigreq(setup, req_id)["mpc_status"] != MPC_REQUESTED
-                 and any(int(q["request_id"]) == foreign and int(q["status"]) == 1
-                         for q in DevClient(MPC).table("requests", limit=1000)))
+                 and any(int(q["status"]) == 1
+                         for q in DevClient(MPC).table("requests", lower=foreign, upper=foreign, limit=1)))
     s = sigreq(setup, req_id)
     assert s["mpc_status"] == MPC_SIGNED and int(s["mpc_id"]) != foreign
+
+
+def test_a_changed_mpc_setting_does_not_block_the_committee(setup):
+    """setmpc to another contract while a request is pending: mpc.signer's respond() must still go
+    through (agentgov ignores the callback instead of failing it), and the request stays unanswered."""
+    agent, _ = new_agent(setup)
+    gov, node = setup["gov"], setup["node"]
+    req_id = authorized(setup, agent)
+    res = gov.push("requestsig", [agent, req_id], agent)
+    assert res["ok"], res
+    sign = next(t for t in res["traces"] if t["act"]["account"] == MPC and t["act"]["name"] == "sign")
+    mpc_req = int(sign["return_value_data"]["request_id"])
+    assert gov.push("setmpc", ["mpcnode1", 0, 120, ATTESTER], ADMIN)["ok"]
+    try:
+        answer_until(node, lambda: int(DevClient(MPC).table("requests", lower=mpc_req, upper=mpc_req,
+                                                             limit=1)[0]["status"]) == 1)
+        assert sigreq(setup, req_id)["mpc_status"] == MPC_REQUESTED
+    finally:
+        assert gov.push("setmpc", [MPC, 0, 120, ATTESTER], ADMIN)["ok"]
 
 
 def test_only_mpc_signer_can_deliver(setup):

@@ -23,4 +23,5 @@ payer wallet on the gateway machine (key mode); testnet facilitators. In MPC mod
 organisation running all MPC nodes (Alcor's testnet today); agentgov's account keys if not under a
 multi-sig; an attester that is not independent of the gateway; `mpc.signer` v0.1.0, which may still
 change (a new derivation prefix, chain id or committee root key moves every payer address; a testnet
-relaunch changes the last two).
+relaunch changes the last two). Its answered request rows, billed to agentgov, are never freed: the
+cap of 100 signatures per agent and day limits the rate of RAM use, not the total.

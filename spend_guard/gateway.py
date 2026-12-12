@@ -21,6 +21,7 @@ import logging
 import os
 import secrets
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass
 
 from .journal import Journal
@@ -76,10 +77,15 @@ class Config:
         for f in files:
             load_env(f)
         e = os.environ
+        mode = e.get("PAYER_MODE", "key").strip().lower()
+        if mode not in ("key", "mpc"):
+            raise ValueError(f"PAYER_MODE must be key or mpc, not {e.get('PAYER_MODE')!r}")
+        if mode == "key" and not e.get("PAYER_PRIVATE_KEY"):
+            raise ValueError("PAYER_MODE=key needs PAYER_PRIVATE_KEY (keys.env); without a key, set PAYER_MODE=mpc")
         return cls(e["CHAIN_URL"], e["CONTRACT"], e["AGENT"], e.get("PERMISSION", "gw"), e["GW_WALLET"],
                    e["GW_WALLET_PW_FILE"], e.get("NETWORK", "eip155:84532"), e.get("RPC", "https://sepolia.base.org"),
                    e.get("USDC", "0x036CbD53842c5426634e7929541eC2318f3dCF7e"), e.get("PAYER_PRIVATE_KEY", ""),
-                   e.get("JOURNAL", f"journal-{e['AGENT']}.sqlite"), e.get("PAYER_MODE", "key"))
+                   e.get("JOURNAL", f"journal-{e['AGENT']}.sqlite"), mode)
 
 
 def usdc(micro):
@@ -144,7 +150,6 @@ class Gateway:
 
     def _seconds_left(self, row):
         """Validity left on an authorization, measured with the chain's clock."""
-        from datetime import datetime
         head = datetime.fromisoformat(self.spring.info()["head_block_time"][:19])
         return (datetime.fromisoformat(row["expires"][:19]) - head).total_seconds()
 
@@ -418,19 +423,33 @@ class Gateway:
             elif row:
                 self.journal.update(j["nonce"], phase=STATUS.get(row["status"], j["phase"]))
 
+    def _block_near(self, iso_time, margin_blocks=900):
+        """A Base block shortly before `iso_time` (2-second blocks, 30 minutes of margin), so that a
+        log scan starts near the request instead of at block 0."""
+        ts = datetime.fromisoformat(iso_time).replace(tzinfo=timezone.utc).timestamp()
+        return max(0, self.base.block_number() - int((time.time() - ts) / 2) - margin_blocks)
+
     async def _reconcile_signed(self, j, acc, row):
         """An MPC-signed request: its outcome is final only once validBefore has passed. Then the
         authorization either was executed (settle it) or can never be (the attester releases it)."""
         sig = await asyncio.to_thread(self.spring.table, "sigreqs", lower=row["id"], upper=row["id"], limit=1)
         if not sig or time.time() < int(sig[0]["valid_before"]) + 30:
             return
-        tx = await asyncio.to_thread(self.base.authorization_used, self.payer.address, "0x" + sig[0]["nonce"],
-                                     j["base_block"] or 0)
+        nonce = "0x" + sig[0]["nonce"]
+        from_block = j["base_block"] or await asyncio.to_thread(self._block_near, sig[0]["requested"])
+        tx = await asyncio.to_thread(self.base.authorization_used, self.payer.address, nonce, from_block)
         if tx:
             ok, _ = await asyncio.to_thread(self.base.verify, tx, self.payer.address, acc["payTo"], j["amount"])
             if ok:
                 res = await self._settle(row["id"], acc["network"], tx)
                 self.journal.update(j["nonce"], ext_tx=tx, phase="settled" if res["ok"] else "paid_not_recorded")
-                return
+            else:   # executed, but not the payment we expect (or the receipt read failed): never "unused"
+                self.journal.update(j["nonce"], ext_tx=tx, phase="payment_unknown",
+                                    error="authorization executed, but the transfer did not verify")
+            return
+        if await asyncio.to_thread(self.base.authorization_state, self.payer.address, nonce):
+            self.journal.update(j["nonce"], phase="payment_unknown",
+                                error="authorization executed, but its transaction was not found in the blocks scanned")
+            return
         self.journal.update(j["nonce"], phase="signed_unused",
                             error="authorization expired unused; agentgov's attester releases its budget")

@@ -183,9 +183,12 @@ class MpcPayer(_Quoting):
                 await asyncio.to_thread(self.spring.wait_included, res["trx_id"], res["block_num"])
             row = await asyncio.to_thread(self._sigreq, req_id)   # the table decides, not the push result
             if row is None:
-                if not res["ok"]:
+                if not res["ok"] and res.get("refused"):
                     raise PaymentNotSent(f"signature not requested: {res['error']}")
-                raise RuntimeError("signature requested but not visible on chain yet")
+                # No answer, or included but not visible yet: the request may be SIGNED on chain, so the
+                # outcome is unknown (the reconciler resolves it), not "not sent".
+                why = res.get("error") or "not visible on chain yet"
+                raise RuntimeError(f"signature request outcome unknown: {why}")
 
         if (row["payer"] != self.address.lower() or row["pay_to"] != accepted.pay_to.lower()
                 or int(row["value"]) != int(accepted.amount) or row["network"] != accepted.network.lower()):

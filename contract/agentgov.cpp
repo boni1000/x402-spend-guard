@@ -113,6 +113,9 @@ public:
       check(is_account(agent), "agent account does not exist");
       check(is_account(owner), "owner account does not exist");
       check(label.size() <= 64, "label too long");
+      // setmpc refuses an agent as attester; this is the other direction.
+      mpccfg_t mpc(get_self(), get_self().value);
+      check(!mpc.exists() || mpc.get().attester != agent, "the attester cannot be an agent");
       agents_t agents(get_self(), get_self().value);
       auto it = agents.find(agent.value);
       if (it == agents.end()) {
@@ -383,6 +386,9 @@ public:
    sig_request requestsig(name agent, uint64_t id) {
       require_auth(agent);
       const auto mc = get_mpccfg();
+      // Without an MPC contract nothing would be signed, yet the request would turn SIGNED and keep
+      // its budget for good (fail/expire no longer apply). So refuse before changing anything.
+      check(mc.mpc != name(), "MPC signing is not connected (setmpc)");
       payreqs_t reqs(get_self(), get_self().value);
       const auto& r = reqs.get(id, "unknown request");
       check(r.agent == agent, "not your request");
@@ -397,6 +403,7 @@ public:
       const auto& net = nets.get(evm_chain_id(v.network), "network not configured for signing");
       payers_t payers(get_self(), get_self().value);
       const auto& p = payers.get(agent.value, "agent has no payer address");
+      count_signature(agent);
 
       const uint64_t valid_before = uint64_t(now().sec_since_epoch()) + mc.sig_ttl_sec;
       const auto nonce = eip3009::request_nonce(get_self().value, id, chain_keccak);
@@ -415,10 +422,10 @@ public:
       reqs.modify(r, same_payer, [&](auto& x) { x.status = SIGNED; x.updated = now(); });
       // The MPC committee signs once this transaction is final, with the key of (this contract,
       // path = agent), and mpc.signer calls mpcsigned() with the result (Mode 1). mpc.signer bills
-      // its request row (~350 bytes) to this contract. agentgov@active needs eosio.code.
-      if (mc.mpc != name())
-         action(permission_level{get_self(), "active"_n}, mc.mpc, "sign"_n,
-                std::make_tuple(get_self(), mc.domain_id, agent.to_string(), digest, get_self(), "mpcsigned"_n)).send();
+      // its request row (~350 bytes) to this contract and keeps it, which is why count_signature()
+      // caps the signatures per agent and day. agentgov@active needs eosio.code.
+      action(permission_level{get_self(), "active"_n}, mc.mpc, "sign"_n,
+             std::make_tuple(get_self(), mc.domain_id, agent.to_string(), digest, get_self(), "mpcsigned"_n)).send();
       return sig_request{id, digest, checksum256(nonce), valid_before};
    }
 
@@ -431,8 +438,14 @@ public:
    [[eosio::action]]
    void mpcsigned(uint64_t request_id, name caller, checksum256 payload_hash,
                   std::vector<char> derived_pubkey, std::vector<char> signature) {
-      const auto mc = get_mpccfg();
-      check(mc.mpc != name() && get_sender() == mc.mpc, "only the MPC contract delivers signatures");
+      check(get_sender() != name(), "only the MPC contract delivers signatures");   // never a top-level call
+      // A callback from a contract that is not (or no longer) our MPC contract, e.g. after setmpc
+      // changed it while requests were pending, is ignored rather than refused: refusing would make
+      // that contract's respond() fail.
+      mpccfg_t mpc(get_self(), get_self().value);
+      if (!mpc.exists()) return;
+      const auto mc = mpc.get();
+      if (mc.mpc == name() || get_sender() != mc.mpc) return;
       if (caller != get_self() || signature.size() != 65) return;
       sigreqs_t sigs(get_self(), get_self().value);
       auto byd = sigs.get_index<"bydigest"_n>();
@@ -468,7 +481,10 @@ public:
       const auto& r = reqs.get(id, "unknown request");
       check(r.status == SIGNED, "request is not signed");
       sigreqs_t sigs(get_self(), get_self().value);
-      check(uint64_t(now().sec_since_epoch()) > sigs.get(id).valid_before, "authorization is still valid");
+      // USDC checks validBefore against Base's block time, which can trail this chain's clock; the
+      // margin makes sure the authorization can no longer be executed when its budget is released.
+      check(uint64_t(now().sec_since_epoch()) > sigs.get(id).valid_before + release_margin_sec,
+            "authorization may still be executed: wait until validBefore + 120 s");
       release(r);
       reqs.modify(r, same_payer, [&](auto& x) { x.status = FAILED; x.updated = now(); });
    }
@@ -508,6 +524,28 @@ public:
    }
 
 private:
+   // A signed authorization's budget is released no earlier than this after its validBefore.
+   static constexpr uint64_t release_margin_sec = 120;
+   // MPC signatures one agent may request per budget day. Each leaves a row in mpc.signer, paid by
+   // this contract and never freed, so the amount limits alone would not bound its RAM use.
+   static constexpr uint32_t max_sigs_per_day = 100;
+
+   // Counts the agent's signature requests of the current budget day; refuses past the cap.
+   void count_signature(name agent) {
+      const uint32_t day = today(get_cfg());
+      sigcount_t counts(get_self(), get_self().value);
+      auto c = counts.find(agent.value);
+      if (c == counts.end()) {
+         counts.emplace(agent, [&](auto& x) { x.agent = agent; x.day = day; x.count = 1; });
+         return;
+      }
+      check(c->day != day || c->count < max_sigs_per_day, "daily limit of MPC signature requests reached");
+      counts.modify(c, same_payer, [&](auto& x) {
+         if (x.day != day) { x.day = day; x.count = 0; }
+         ++x.count;
+      });
+   }
+
    struct [[eosio::table("config")]] config {
       name     admin;
       uint32_t day_sec;
@@ -594,6 +632,15 @@ private:
       uint64_t domain_id;
    };
    using mpccfg_t = singleton<"mpccfg"_n, mpc_config>;
+
+   // MPC signature requests per agent in its current budget day (one row per agent, paid by it).
+   struct [[eosio::table]] sigcount_row {
+      name     agent;
+      uint32_t day;
+      uint32_t count;
+      uint64_t primary_key() const { return agent.value; }
+   };
+   using sigcount_t = multi_index<"sigcount"_n, sigcount_row>;
 
    // EVM networks agentgov can sign for, by chain id.
    struct [[eosio::table]] evmnet_row {

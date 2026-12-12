@@ -52,6 +52,18 @@ def test_compact_to_eth_maps_the_k1_recover_header_to_v():
         mpc.compact_to_eth("1f" + rs[:-2])
 
 
+def test_compact_to_eth_turns_a_high_s_signature_into_its_low_s_twin():
+    q = VECTORS["requests"][0]
+    low = bytes.fromhex(q["signature"])
+    s = int.from_bytes(low[33:65], "big")
+    assert s <= mpc.N // 2                                # the committee's answers are low-S
+    hdr = low[0] - 27                                     # bit 2: compressed key; bits 0-1: recovery id
+    high = bytes([27 + (hdr & 4) + ((hdr & 3) ^ 1)]) + low[1:33] + (mpc.N - s).to_bytes(32, "big")
+    assert mpc.compact_to_eth(high) == mpc.compact_to_eth(low)
+    evm = bytes.fromhex(mpc.compact_to_eth(high)[2:])
+    assert int.from_bytes(evm[32:64], "big") <= mpc.N // 2 and evm[64] in (27, 28)
+
+
 def test_a_signature_by_another_key_does_not_verify():
     q = REQUESTS[0]
     other = mpc.derive_point(ROOT, mpc.epsilon_tweak(VECTORS["chain_id"], q["caller"], "other/0"))

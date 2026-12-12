@@ -189,9 +189,9 @@ after the approval is final, so approvals take effect much sooner here.
 | `expire` | anyone (gateway) | close requests whose validity has passed |
 | `getbudget` | read-only | limits and remaining budget |
 | `setmpc`, `setevmnet`, `setpayer` | admin | MPC mode: signing contract (Alcor's `mpc.signer`) and its secp256k1 domain, signature validity and attester; token domain per EVM network; each agent's MPC payer address (`python -m spend_guard.mpc_address agentgov <agent>`) |
-| `requestsig` | agent's `gw` key | MPC mode: build the EIP-3009 authorization of an authorized request and have `mpc.signer` sign it |
+| `requestsig` | agent's `gw` key | MPC mode: build the EIP-3009 authorization of an authorized request and have `mpc.signer` sign it (at most 100 per agent and day; refused until `setmpc` sets an MPC contract) |
 | `mpcsigned` | `mpc.signer` only (inline callback) | MPC mode: receive the committee's signature; kept only for agentgov's own requests and only if it recovers to the payer address |
-| `sigunused` | attester | MPC mode: release the budget of a signed authorization that expired unused |
+| `sigunused` | attester | MPC mode: release the budget of a signed authorization that expired unused (from `validBefore` + 120 s, for Base's clock) |
 | `logaudit` | any account | publish an audit attestation signed with its own key |
 
 ## Security

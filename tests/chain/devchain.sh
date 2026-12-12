@@ -13,12 +13,14 @@
 #
 # Everything lives in $DEVCHAIN_DIR (default ~/agentgov-devchain): its own data, nodeos on
 # 127.0.0.1:18888 (p2p 19876, no peers) and its own keosd on 127.0.0.1:18900; DEVCHAIN_HTTP_PORT,
-# DEVCHAIN_WALLET_PORT and DEVCHAIN_P2P_PORT run a second chain beside the first. It uses the
+# DEVCHAIN_WALLET_PORT and DEVCHAIN_P2P_PORT run a second chain beside the first. With another HTTP
+# port the default directory is ~/agentgov-devchain-<port>, so the first chain is never touched. It uses the
 # well-known development key, so it must never be connected to another network. Processes are
 # stopped by their pid files only, never by name, so other nodeos on the host are left alone.
 set -euo pipefail
-DIR="${DEVCHAIN_DIR:-$HOME/agentgov-devchain}"
 HTTP_PORT="${DEVCHAIN_HTTP_PORT:-18888}"
+if [ "$HTTP_PORT" = 18888 ]; then DIR="${DEVCHAIN_DIR:-$HOME/agentgov-devchain}"
+else DIR="${DEVCHAIN_DIR:-$HOME/agentgov-devchain-$HTTP_PORT}"; fi
 WALLET_PORT="${DEVCHAIN_WALLET_PORT:-18900}"
 P2P_PORT="${DEVCHAIN_P2P_PORT:-19876}"
 URL=http://127.0.0.1:$HTTP_PORT

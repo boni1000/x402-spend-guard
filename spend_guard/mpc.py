@@ -113,7 +113,12 @@ def compact_to_eth(sig) -> str:
     sig = bytes.fromhex(sig.removeprefix("0x")) if isinstance(sig, str) else bytes(sig)
     if len(sig) != 65 or not 27 <= sig[0] < 35:
         raise ValueError("expected a 65-byte compact secp256k1 signature")
-    return "0x" + sig[1:65].hex() + f"{27 + ((sig[0] - 27) & 3):02x}"
+    recid, s = (sig[0] - 27) & 3, int.from_bytes(sig[33:65], "big")
+    # USDC (FiatToken's ECRecover) refuses s > n/2. mpc.signer v0.1.0 only accepts low-S answers,
+    # but (r, n - s) with the other recovery id is the same signature, so normalize rather than rely on it.
+    if s > N // 2:
+        s, recid = N - s, recid ^ 1
+    return "0x" + sig[1:33].hex() + s.to_bytes(32, "big").hex() + f"{27 + recid:02x}"
 
 
 def verify(point, digest: bytes, sig: bytes) -> bool:

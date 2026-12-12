@@ -114,6 +114,9 @@ class FakeBase:
         self.searched.append(("nonce", nonce, from_block))
         return self.used.get(nonce)
 
+    def authorization_state(self, authorizer, nonce):
+        return nonce in self.used
+
     def find_transfer(self, payer, pay_to, amount, from_block):
         self.searched.append(("transfer", amount, from_block))
         return None

@@ -28,6 +28,47 @@
   (`tests/chain/committee_node.py`; `tests/chain` is skipped in CI). `devchain.sh` takes other
   ports, to run a second dev chain.
 
+### Fixed (independent code review of the MPC mode, before any release)
+- **A signed request could keep its budget for good.** `requestsig` turned a request SIGNED even
+  with no MPC contract set, so nothing was signed and nothing could release it. It now refuses
+  until `setmpc` has set an MPC contract.
+- **The attester could release a budget that could still be spent.** USDC checks `validBefore`
+  against Base's block time, which can trail Alcor's clock. `sigunused` now waits until
+  `validBefore` + 120 s.
+- **An agent could become the attester.** `setmpc` refused an agent as attester, but `regagent`
+  did not refuse the attester as an agent. Both directions are checked now.
+- **Agents could use up agentgov's RAM.** Every signature leaves a row in `mpc.signer`, paid by
+  agentgov and never freed, and only amounts were limited. `requestsig` now allows 100 signature
+  requests per agent and budget day (new table `sigcount`, one row per agent, paid by the agent).
+- **`mpcsigned` could block the committee.** When the MPC settings changed while a request was
+  pending, the callback failed and with it the committee's `respond`. It now ignores callbacks of a
+  contract that is not (or no longer) the MPC contract. A top-level call is still refused.
+- **Auditor:**
+  - In incremental mode, check C now looks again at signed requests of earlier audits that are
+    still SIGNED or changed since, so a false release by the attester is no longer missed.
+  - Check B scans every payer address that was ever signed for, not only the current ones.
+  - An executed authorization is reported as unrecorded only 10 minutes after its `validBefore`,
+    when the gateway has had time to settle it.
+- **Gateway:**
+  - `PAYER_MODE` must be `key` or `mpc`, and key mode refuses to start without
+    `PAYER_PRIVATE_KEY`.
+  - The reconciler no longer records an executed authorization as unused when its receipt check
+    fails; it marks it `payment_unknown`. It starts its log scan near the request instead of at
+    block 0, and asks `authorizationState` before calling an authorization unused.
+  - A `requestsig` push without an answer from the node (a timeout) is treated as outcome
+    unknown, not as "not sent".
+- **Signatures and tools:**
+  - High-S signatures are normalized to low-S for USDC. `mpc.signer` only accepts low-S, so this is
+    a safety net.
+  - `mpc_address` uses the caller's own MPC settings (`mpccfg`) unless `--mpc`/`--domain` are given.
+  - `fetch_mpc_signer.py` checks the code hash by default (`--any` to skip).
+- **Dev chain:**
+  - `devchain.sh` gives a second chain its own directory, so it never deletes the first.
+  - The stand-in committee pages through `mpc.signer`'s requests past 1000 rows.
+- **Upgrading:** only from the `mpc-signing` branch's earlier test layout. There the MPC tables
+  (`mpccfg`, `sigreqs`) changed, so wipe them first. `sigcount` is a new table; no other table
+  changed.
+
 ## 0.1.2 — 2026-12-10
 
 ### Fixed
