@@ -54,9 +54,12 @@ Whatever can make that network sign for agentgov controls everything those addre
   agent spend that amount again on the same day. Use an account that is not an agent and not run on
   the gateway machine. The auditor (check C) compares every release with USDC's
   `authorizationState` and reports such a lie; it detects it, it does not prevent it.
-- **RAM.** Each signature leaves a row of about 350 bytes in `mpc.signer`, billed to agentgov.
-  `mpc.signer` v0.1.0 has no way to free answered rows. `requestsig` therefore allows 100
-  signatures per agent and budget day. That limits the rate, not the total: watch agentgov's RAM.
+- **RAM.** Each signature request holds a row of about 350 bytes in `mpc.signer`, billed to
+  agentgov, until the answer arrives; `mpcsigned` then frees it with `cancelreq`. A request that is
+  never answered keeps its row until it is cancelled: agentgov's own key can call
+  `mpc.signer::cancelreq(agentgov, id)` once `min_timeout_blocks` have passed. `requestsig` allows
+  100 signature requests per agent and budget day, which bounds those rows. Watch agentgov's RAM
+  if the MPC network stops answering.
 - **Signatures are public** once the MPC network answers. Anyone can submit one to USDC before its
   `validBefore`, but it pays only the whitelisted vendor and only the authorized amount. The budget
   already counts it as spent. Keep `sig_ttl_sec` short (about 120 s; the facilitator needs at least

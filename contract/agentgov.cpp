@@ -422,8 +422,8 @@ public:
       reqs.modify(r, same_payer, [&](auto& x) { x.status = SIGNED; x.updated = now(); });
       // The MPC committee signs once this transaction is final, with the key of (this contract,
       // path = agent), and mpc.signer calls mpcsigned() with the result (Mode 1). mpc.signer bills
-      // its request row (~350 bytes) to this contract and keeps it, which is why count_signature()
-      // caps the signatures per agent and day. agentgov@active needs eosio.code.
+      // its request row (~350 bytes) to this contract until mpcsigned() frees it with cancelreq;
+      // count_signature() bounds how many can wait for an answer. agentgov@active needs eosio.code.
       action(permission_level{get_self(), "active"_n}, mc.mpc, "sign"_n,
              std::make_tuple(get_self(), mc.domain_id, agent.to_string(), digest, get_self(), "mpcsigned"_n)).send();
       return sig_request{id, digest, checksum256(nonce), valid_before};
@@ -468,6 +468,10 @@ public:
          s.mpc_status = payer ? MPC_SIGNED : MPC_WRONG_KEY;
          s.signature = signature;   // 65 bytes, as pre-allocated: no RAM change
       });
+      // The answer is kept here now, so mpc.signer's copy is no longer needed. cancelreq removes a
+      // fulfilled request of its caller and refunds the row's RAM to this contract.
+      action(permission_level{get_self(), "active"_n}, mc.mpc, "cancelreq"_n,
+             std::make_tuple(get_self(), request_id)).send();
    }
 
    // The attester reports that a signed authorization was never used: its validBefore has passed and
@@ -526,8 +530,8 @@ public:
 private:
    // A signed authorization's budget is released no earlier than this after its validBefore.
    static constexpr uint64_t release_margin_sec = 120;
-   // MPC signatures one agent may request per budget day. Each leaves a row in mpc.signer, paid by
-   // this contract and never freed, so the amount limits alone would not bound its RAM use.
+   // MPC signatures one agent may request per budget day: a rate limit. Each request holds a row of
+   // this contract's RAM in mpc.signer until it is answered (mpcsigned() frees it) or cancelled.
    static constexpr uint32_t max_sigs_per_day = 100;
 
    // Counts the agent's signature requests of the current budget day; refuses past the cap.
