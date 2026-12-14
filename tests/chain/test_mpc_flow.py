@@ -5,6 +5,7 @@ Skipped unless AGENTGOV_CLEOS is set, e.g.
 The requestsig digest is compared with eth_account's EIP-712 hash, so a digest that differs from
 what an EVM wallet signs fails here, not on Base.
 """
+import hashlib
 import json
 import random
 import time
@@ -61,7 +62,7 @@ def committed(agent):
 
 def authorize(agent, amount, vendor_id):
     res = push("authorize", [agent, vendor_id, amount, "00" * 32, random.getrandbits(63)], agent)
-    return res["id"], res["status"]
+    return int(res["id"]), res["status"]   # ids above 2**32 come back as JSON strings
 
 
 def vendor_id(network, pay_to):
@@ -112,6 +113,27 @@ def expected_digest(value, valid_before, nonce):
                     "validBefore": valid_before, "nonce": nonce},
     })
     return msg, keccak(b"\x19" + msg.version + msg.header + msg.body)
+
+
+def test_request_ids_follow_blocks(chain):
+    """Request ids are (block << 32) | the first 4 bytes of sha256(agent, nonce), with no read of the
+    table's last row: two authorizations in one block get their own ids, and a later block always
+    gives larger ones (so audit ranges keep their order)."""
+    agents, nonces = ("agent1", "agent2"), [random.getrandbits(63) for _ in range(2)]
+    acts = [{"account": CONTRACT, "name": "authorize", "authorization": [{"actor": a, "permission": "active"}],
+             "data": {"agent": a, "vendor_id": chain["vendor"], "amount": 1_000, "params_hash": "00" * 32,
+                      "nonce": n}} for a, n in zip(agents, nonces, strict=True)]
+    out = json.loads(cleos("push", "transaction", json.dumps({"actions": acts}), "-j"))["processed"]
+    block = out["block_num"]
+    ids = [int(t["return_value_data"]["id"]) for t in out["action_traces"]]
+    for agent, nonce, i in zip(agents, nonces, ids, strict=True):
+        h = hashlib.sha256(name_to_u64(agent).to_bytes(8, "little") + nonce.to_bytes(8, "little")).digest()
+        assert i == (block << 32) | int.from_bytes(h[:4], "big")
+        assert int(payreq(i)["id"]) == i
+    assert ids[0] != ids[1]
+    time.sleep(1.5)   # 0.5 s blocks: the next authorization lands in a later block
+    later, _ = authorize("agent1", 1_000, chain["vendor"])
+    assert later >> 32 > block and later > max(ids)
 
 
 def test_requestsig_builds_what_an_evm_wallet_signs(chain):

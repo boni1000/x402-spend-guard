@@ -57,14 +57,23 @@ class Spring:
             body["key_type"] = key_type
         return self._post("/v1/chain/get_table_rows", body)["rows"]
 
+    @staticmethod
+    def _req(rows):
+        """First payreqs row with its id as an int. Request ids are (block << 32) | hash, and Spring
+        writes uint64 values above 2**32 as JSON strings; the gateway compares and stores them as
+        ints. (The auditor reads rows itself and hashes them as the chain returns them.)"""
+        if not rows:
+            return None
+        row = dict(rows[0])
+        row["id"] = int(row["id"])
+        return row
+
     def req_by_id(self, req_id):
-        rows = self.table("payreqs", lower=req_id, upper=req_id, limit=1)
-        return rows[0] if rows else None
+        return self._req(self.table("payreqs", lower=req_id, upper=req_id, limit=1))
 
     def req_by_nonce(self, agent, nonce):
         key = (name_to_u64(agent) << 64) | int(nonce)
-        rows = self.table("payreqs", lower=key, upper=key, index=3, key_type="i128", limit=1)
-        return rows[0] if rows else None
+        return self._req(self.table("payreqs", lower=key, upper=key, index=3, key_type="i128", limit=1))
 
     # ------------------------------------------------------------------ writes
     def unlock(self):

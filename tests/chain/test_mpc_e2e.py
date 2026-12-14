@@ -73,7 +73,7 @@ def new_agent(setup, payer=None):
 def authorized(setup, agent, amount=10_000):
     res = setup["gov"].push("authorize", [agent, setup["vendor"], amount, "00" * 32, random.getrandbits(63)], agent)
     assert res["ok"], res
-    return res["return"]["id"]
+    return int(res["return"]["id"])   # ids above 2**32 come back as JSON strings
 
 
 def requirement(amount):

@@ -44,6 +44,20 @@ namespace {
    uint128_t nonce_key(name agent, uint64_t nonce) {
       return (uint128_t(agent.value) << 64) | nonce;
    }
+   // Payment request id: (block number << 32) | the first 4 bytes of sha256(agent, nonce).
+   // Requests of a later block always get larger ids, so audit ranges [from_id, to_id] and the
+   // auditor's incremental runs work as with sequential ids (and old sequential ids stay below all
+   // new ones). Unlike available_primary_key(), nothing reads the table's last row, so two
+   // authorizations in the same block no longer depend on each other (for parallel execution).
+   // (agent, nonce) is unique, so ids can clash only within one block, with chance about
+   // n^2 / 2^33 for n requests in it; authorize() refuses a clash and a retry with a new nonce gets
+   // another id.
+   uint64_t request_id(name agent, uint64_t nonce) {
+      const uint64_t in[2] = {agent.value, nonce};
+      const auto h = sha256(reinterpret_cast<const char*>(in), sizeof(in)).extract_as_byte_array();
+      const uint32_t low = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | h[3];
+      return (uint64_t(current_block_number()) << 32) | low;
+   }
    time_point_sec now() { return time_point_sec(current_time_point()); }
 
    eip3009::bytes32 chain_keccak(const uint8_t* p, size_t n) {
@@ -234,7 +248,8 @@ public:
 
       const uint8_t status = amount > p.approval_threshold ? PENDING : AUTHORIZED;
       const uint32_t ttl = status == PENDING ? cfg.pending_ttl_sec : cfg.auth_ttl_sec;
-      const uint64_t id = reqs.available_primary_key();
+      const uint64_t id = request_id(agent, nonce);
+      check(reqs.find(id) == reqs.end(), "request id clash in this block: retry with another nonce");
       const auto t = now();
       reqs.emplace(agent, [&](auto& r) {
          r.id = id; r.agent = agent; r.vendor_id = vendor_id; r.amount = amount;
