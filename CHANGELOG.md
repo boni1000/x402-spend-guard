@@ -10,7 +10,8 @@
   transactions in parallel. Requests of a later block still get larger ids, so audit ranges and
   incremental audits work as before, also across the upgrade (old sequential ids stay below every
   new one). Two requests can clash only within one block (about n²/2³³ for n requests in it);
-  `authorize` refuses that with "request id clash in this block: retry with another nonce". Needs
+  `authorize` refuses that with "request id clash in this block: retry with another nonce", and the
+  gateway then tries again with a new nonce, up to 3 times (no other refusal is retried). Needs
   the `GET_BLOCK_NUM` protocol feature (active on Alcor). The ABI is unchanged. Ids are now above
   2³², which Spring's JSON API returns as strings: the gateway's row helpers convert them to ints,
   and the auditor keeps hashing rows exactly as the chain returns them.

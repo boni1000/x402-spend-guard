@@ -16,7 +16,8 @@ from eth_account.messages import encode_typed_data
 from eth_utils import keccak
 
 from devclient import CLEOS, ChainError, cleos
-from spend_guard.spring import name_to_u64
+from spend_guard.gateway import ID_CLASH
+from spend_guard.spring import Spring, name_to_u64
 
 pytestmark = pytest.mark.skipif(not CLEOS, reason="set AGENTGOV_CLEOS to run against a dev chain")
 
@@ -134,6 +135,33 @@ def test_request_ids_follow_blocks(chain):
     time.sleep(1.5)   # 0.5 s blocks: the next authorization lands in a later block
     later, _ = authorize("agent1", 1_000, chain["vendor"])
     assert later >> 32 > block and later > max(ids)
+
+
+def clashing_nonces(agent):
+    """Two nonces whose sha256(agent, nonce) start with the same 4 bytes (about 80,000 tries)."""
+    prefix, seen = name_to_u64(agent).to_bytes(8, "little"), {}
+    while True:
+        nonce = random.getrandbits(63)
+        other = seen.setdefault(hashlib.sha256(prefix + nonce.to_bytes(8, "little")).digest()[:4], nonce)
+        if other != nonce:
+            return other, nonce
+
+
+def test_clashing_request_ids_are_refused_only_within_one_block(chain):
+    first, second = clashing_nonces("agent1")
+    before = committed("agent1")
+    acts = [{"account": CONTRACT, "name": "authorize", "authorization": [{"actor": "agent1", "permission": "active"}],
+             "data": {"agent": "agent1", "vendor_id": chain["vendor"], "amount": 1_000, "params_hash": "00" * 32,
+                      "nonce": n}} for n in (first, second)]
+    # cleos push transaction exits 0 for a refused transaction too; the gateway reads the same field.
+    out = json.loads(cleos("push", "transaction", json.dumps({"actions": acts}), "-j"))
+    assert Spring._error_text(out, "").startswith(ID_CLASH)
+    assert committed("agent1") == before        # refused as a whole: no budget reserved
+    ids = []
+    for nonce in (first, second):               # in two blocks the same nonces get two ids
+        ids.append(int(push("authorize", ["agent1", chain["vendor"], 1_000, "00" * 32, nonce], "agent1")["id"]))
+        time.sleep(1.5)
+    assert ids[0] & 0xFFFFFFFF == ids[1] & 0xFFFFFFFF and ids[0] >> 32 < ids[1] >> 32
 
 
 def test_requestsig_builds_what_an_evm_wallet_signs(chain):

@@ -33,6 +33,10 @@ log = logging.getLogger("gateway")
 
 RETRYABLE = {"invalid_exact_evm_transaction_failed"}   # facilitator could not execute the transfer
 MAX_ATTEMPTS = 3
+# agentgov::authorize's refusal when two requests of one block get the same id. Nothing is authorized
+# then, and another nonce gives another id, so it is the one refusal worth trying again.
+ID_CLASH = "request id clash in this block"
+AUTHORIZE_ATTEMPTS = 3
 STATUS = {1: "authorized", 2: "pending_approval", 3: "approved", 4: "rejected",
           5: "settled", 6: "failed", 7: "expired", 8: "signed"}
 SIGNED = 8
@@ -182,14 +186,18 @@ class Gateway:
                     "reason": "vendor is not on the whitelist"}
 
         self._t["quoted"] = time.time()
-        nonce = self._nonce()
-        self.journal.insert(nonce, self.cfg.agent, url, acc.model_dump(mode="json", by_alias=True), amount,
-                            vendor["id"], "authorizing")
-        res = await self._push_confirmed("authorize", [self.cfg.agent, vendor["id"], amount,
-                                                        self._params_hash(url, acc), nonce])
-        if not res["ok"]:
+        for attempt in range(1, AUTHORIZE_ATTEMPTS + 1):
+            nonce = self._nonce()
+            self.journal.insert(nonce, self.cfg.agent, url, acc.model_dump(mode="json", by_alias=True), amount,
+                                vendor["id"], "authorizing")
+            res = await self._push_confirmed("authorize", [self.cfg.agent, vendor["id"], amount,
+                                                            self._params_hash(url, acc), nonce])
+            if res["ok"]:
+                break
             self.journal.update(nonce, phase="refused", error=res["error"])
-            return {"status": "refused", "price": usdc(amount), "reason": res["error"]}
+            if ID_CLASH not in res["error"] or attempt == AUTHORIZE_ATTEMPTS:
+                return {"status": "refused", "price": usdc(amount), "reason": res["error"]}
+            log.warning("request id clash on authorize attempt %s; retrying with another nonce", attempt)
         row = await asyncio.to_thread(self.spring.req_by_nonce, self.cfg.agent, nonce)
         self._t["authorized"] = time.time()
         if row is None:
