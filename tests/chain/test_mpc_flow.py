@@ -5,6 +5,7 @@ Skipped unless AGENTGOV_CLEOS is set, e.g.
 The requestsig digest is compared with eth_account's EIP-712 hash, so a digest that differs from
 what an EVM wallet signs fails here, not on Base.
 """
+import hashlib
 import json
 import random
 import time
@@ -15,7 +16,8 @@ from eth_account.messages import encode_typed_data
 from eth_utils import keccak
 
 from devclient import CLEOS, ChainError, cleos
-from spend_guard.spring import name_to_u64
+from spend_guard.gateway import ID_CLASH
+from spend_guard.spring import Spring, name_to_u64
 
 pytestmark = pytest.mark.skipif(not CLEOS, reason="set AGENTGOV_CLEOS to run against a dev chain")
 
@@ -33,8 +35,10 @@ AUTHORIZED, PENDING, APPROVED, SETTLED, FAILED, SIGNED = 1, 2, 3, 5, 6, 8
 
 
 def push(action, data, actor):
-    out = json.loads(cleos("push", "action", CONTRACT, action, json.dumps(data), "-p", f"{actor}@active", "-j"))
-    return out["processed"]["action_traces"][0].get("return_value_data")
+    # -f: the same action twice within a second would otherwise be refused as a duplicate transaction,
+    # before the contract sees it. It puts a nonce action first, so pick ours by name.
+    out = json.loads(cleos("push", "action", CONTRACT, action, json.dumps(data), "-p", f"{actor}@active", "-j", "-f"))
+    return next(t for t in out["processed"]["action_traces"] if t["act"]["name"] == action).get("return_value_data")
 
 
 def refused(action, data, actor):
@@ -61,7 +65,7 @@ def committed(agent):
 
 def authorize(agent, amount, vendor_id):
     res = push("authorize", [agent, vendor_id, amount, "00" * 32, random.getrandbits(63)], agent)
-    return res["id"], res["status"]
+    return int(res["id"]), res["status"]   # ids above 2**32 come back as JSON strings
 
 
 def vendor_id(network, pay_to):
@@ -112,6 +116,54 @@ def expected_digest(value, valid_before, nonce):
                     "validBefore": valid_before, "nonce": nonce},
     })
     return msg, keccak(b"\x19" + msg.version + msg.header + msg.body)
+
+
+def test_request_ids_follow_blocks(chain):
+    """Request ids are (block << 32) | the first 4 bytes of sha256(agent, nonce), with no read of the
+    table's last row: two authorizations in one block get their own ids, and a later block always
+    gives larger ones (so audit ranges keep their order)."""
+    agents, nonces = ("agent1", "agent2"), [random.getrandbits(63) for _ in range(2)]
+    acts = [{"account": CONTRACT, "name": "authorize", "authorization": [{"actor": a, "permission": "active"}],
+             "data": {"agent": a, "vendor_id": chain["vendor"], "amount": 1_000, "params_hash": "00" * 32,
+                      "nonce": n}} for a, n in zip(agents, nonces, strict=True)]
+    out = json.loads(cleos("push", "transaction", json.dumps({"actions": acts}), "-j"))["processed"]
+    block = out["block_num"]
+    ids = [int(t["return_value_data"]["id"]) for t in out["action_traces"]]
+    for agent, nonce, i in zip(agents, nonces, ids, strict=True):
+        h = hashlib.sha256(name_to_u64(agent).to_bytes(8, "little") + nonce.to_bytes(8, "little")).digest()
+        assert i == (block << 32) | int.from_bytes(h[:4], "big")
+        assert int(payreq(i)["id"]) == i
+    assert ids[0] != ids[1]
+    time.sleep(1.5)   # 0.5 s blocks: the next authorization lands in a later block
+    later, _ = authorize("agent1", 1_000, chain["vendor"])
+    assert later >> 32 > block and later > max(ids)
+
+
+def clashing_nonces(agent):
+    """Two nonces whose sha256(agent, nonce) start with the same 4 bytes (about 80,000 tries)."""
+    prefix, seen = name_to_u64(agent).to_bytes(8, "little"), {}
+    while True:
+        nonce = random.getrandbits(63)
+        other = seen.setdefault(hashlib.sha256(prefix + nonce.to_bytes(8, "little")).digest()[:4], nonce)
+        if other != nonce:
+            return other, nonce
+
+
+def test_clashing_request_ids_are_refused_only_within_one_block(chain):
+    first, second = clashing_nonces("agent1")
+    before = committed("agent1")
+    acts = [{"account": CONTRACT, "name": "authorize", "authorization": [{"actor": "agent1", "permission": "active"}],
+             "data": {"agent": "agent1", "vendor_id": chain["vendor"], "amount": 1_000, "params_hash": "00" * 32,
+                      "nonce": n}} for n in (first, second)]
+    # cleos push transaction exits 0 for a refused transaction too; the gateway reads the same field.
+    out = json.loads(cleos("push", "transaction", json.dumps({"actions": acts}), "-j"))
+    assert Spring._error_text(out, "").startswith(ID_CLASH)
+    assert committed("agent1") == before        # refused as a whole: no budget reserved
+    ids = []
+    for nonce in (first, second):               # in two blocks the same nonces get two ids
+        ids.append(int(push("authorize", ["agent1", chain["vendor"], 1_000, "00" * 32, nonce], "agent1")["id"]))
+        time.sleep(1.5)
+    assert ids[0] & 0xFFFFFFFF == ids[1] & 0xFFFFFFFF and ids[0] >> 32 < ids[1] >> 32
 
 
 def test_requestsig_builds_what_an_evm_wallet_signs(chain):

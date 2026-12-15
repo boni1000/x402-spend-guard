@@ -17,7 +17,8 @@
 2. Local checks: price ≤ the agent's `max_price`; payee on the on-chain whitelist.
 3. `authorize` with a fresh nonce and a 15 s transaction expiry. The gateway waits until the
    transaction is in a block and reads the request **by nonce** from the table; the API node's
-   immediate answer is only advisory.
+   immediate answer is only advisory. If the contract refuses it because two requests of one block
+   got the same id, the gateway tries again with another nonce, up to 3 attempts.
 4. If PENDING (above the approval threshold): return "pending approval". The watcher pays after the
    approval has become irreversible.
 5. If AUTHORIZED: build the x402 payment for the single authorized requirement only (the SDK's

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Changed
+- **Payment request ids no longer come from `available_primary_key()`.** `authorize` now makes the
+  id as `(block number << 32) | the first 4 bytes of sha256(agent, nonce)`. Taking the next id read
+  the last row of the one global `payreqs` table, so any two authorizations in the same block
+  depended on each other; with the new id they share no row, which matters for chains that execute
+  transactions in parallel. Requests of a later block still get larger ids, so audit ranges and
+  incremental audits work as before, also across the upgrade (old sequential ids stay below every
+  new one). Two requests can clash only within one block (about n²/2³³ for n requests in it);
+  `authorize` refuses that with "request id clash in this block: retry with another nonce", and the
+  gateway then tries again with a new nonce, up to 3 times (no other refusal is retried). Needs
+  the `GET_BLOCK_NUM` protocol feature (active on Alcor). The ABI is unchanged. Ids are now above
+  2³², which Spring's JSON API returns as strings: the gateway's row helpers convert them to ints,
+  and the auditor keeps hashing rows exactly as the chain returns them.
+
 ### Added
 - **MPC mode (experimental): no payer key on the gateway.** With `PAYER_MODE=mpc`, agentgov's new
   `requestsig` builds the EIP-3009 authorization of an authorized request from its own tables

@@ -3,7 +3,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 
-from spend_guard.gateway import Gateway, Config
+from spend_guard.gateway import AUTHORIZE_ATTEMPTS, ID_CLASH, Gateway, Config
 from spend_guard.journal import Journal
 from spend_guard.payments import PaymentNotSent, same_requirement
 from x402.schemas import PaymentRequired, PaymentRequirements
@@ -156,6 +156,48 @@ async def test_chain_refusal_is_reported(tmp_path):
     chain = FakeChain(per_tx=2_000_000)
     res = await make_gateway(tmp_path, chain, FakePayer(2_500_000)).paid_fetch("http://vendor/item", 5)
     assert res["status"] == "refused" and "per-payment limit" in res["reason"]
+
+
+class ClashingChain(FakeChain):
+    """Refuses the first `clashes` authorizations with agentgov's request id clash."""
+
+    def __init__(self, clashes, error=ID_CLASH + ": retry with another nonce"):
+        super().__init__()
+        self.clashes, self.error = clashes, error
+
+    def push(self, action, data, actor, permission):
+        if action == "authorize" and self.clashes:
+            self.clashes -= 1
+            self.pushes.append((action, data))
+            return {"ok": False, "error": self.error, "refused": True}
+        return super().push(action, data, actor, permission)
+
+    def nonces(self):
+        return [data[4] for action, data in self.pushes if action == "authorize"]
+
+
+async def test_request_id_clash_is_retried_with_another_nonce(tmp_path):
+    chain, payer = ClashingChain(1), FakePayer(10_000)
+    gw = make_gateway(tmp_path, chain, payer)
+    res = await gw.paid_fetch("http://vendor/item", 0.05)
+    assert res["status"] == "paid" and payer.paid == ["ok"]
+    first, second = chain.nonces()
+    assert first != second
+    assert chain.committed == 10_000 and len(chain.reqs) == 1      # authorized once
+    assert gw.journal.get(first)["phase"] == "refused" and gw.journal.get(second)["phase"] == "settled"
+
+
+async def test_request_id_clash_is_not_retried_forever(tmp_path):
+    chain, payer = ClashingChain(100), FakePayer(10_000)
+    res = await make_gateway(tmp_path, chain, payer).paid_fetch("http://vendor/item", 0.05)
+    assert res["status"] == "refused" and ID_CLASH in res["reason"]
+    assert len(chain.nonces()) == len(set(chain.nonces())) == AUTHORIZE_ATTEMPTS and payer.paid == []
+
+
+async def test_other_refusals_are_not_retried(tmp_path):
+    chain = ClashingChain(1, error="daily limit exceeded")
+    res = await make_gateway(tmp_path, chain, FakePayer(10_000)).paid_fetch("http://vendor/item", 0.05)
+    assert res["status"] == "refused" and len(chain.nonces()) == 1
 
 
 async def test_daily_limit_stops_further_purchases(tmp_path):
