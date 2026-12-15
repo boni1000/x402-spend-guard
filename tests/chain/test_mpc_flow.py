@@ -35,8 +35,10 @@ AUTHORIZED, PENDING, APPROVED, SETTLED, FAILED, SIGNED = 1, 2, 3, 5, 6, 8
 
 
 def push(action, data, actor):
-    out = json.loads(cleos("push", "action", CONTRACT, action, json.dumps(data), "-p", f"{actor}@active", "-j"))
-    return out["processed"]["action_traces"][0].get("return_value_data")
+    # -f: the same action twice within a second would otherwise be refused as a duplicate transaction,
+    # before the contract sees it. It puts a nonce action first, so pick ours by name.
+    out = json.loads(cleos("push", "action", CONTRACT, action, json.dumps(data), "-p", f"{actor}@active", "-j", "-f"))
+    return next(t for t in out["processed"]["action_traces"] if t["act"]["name"] == action).get("return_value_data")
 
 
 def refused(action, data, actor):
